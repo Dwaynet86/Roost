@@ -6,3 +6,4 @@ roost_nodes.json
 fake_*.json
 # Wi-Fi credentials
 secrets.h
+.pio/

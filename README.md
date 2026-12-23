@@ -26,4 +26,4 @@ Click **Adopt**, and fake readings start arriving.
 - `hub/roost_nodes.json` holds node tokens. It is git-ignored; back it up.
 
 ## Layout
-`hub/` Python app, `firmware/` ESP32 code (next), `tools/` fake node, `docs/` protocol.
+`hub/` Python app, `firmware/` ESP32 code, `tools/` fake node, `docs/` protocol.
