@@ -6,7 +6,10 @@
 #include <WiFi.h>
 #include <WiFiManager.h>
 
-constexpr char FW_VERSION[] = "0.1.0";
+#ifndef FW_VERSION              // normally set by version.py
+#define FW_VERSION "dev"
+#endif
+
 constexpr char PORTAL_PASSWORD[] = "roost-setup";
 constexpr uint16_t PORT = 6055;
 constexpr int BUTTON = 0;                  // BOOT button

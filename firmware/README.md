@@ -3,13 +3,25 @@
 One image for every ESP-WROOM-32 board. Sends fake readings for now.
 
 ## Get it
-GitHub **Actions → Firmware →** latest run **→ Artifacts → roost-node**, then unzip.
+- **Released versions:** the repo's **Releases** page.
+- **Any other build:** **Actions → Build firmware →** a run **→ Artifacts → roost-node**, then unzip.
+
+To publish a release, push a version tag:
+
+    git tag v0.1.0 && git push origin v0.1.0
+
+The node reports its version to the hub (from `git describe`).
 
 ## Flash
-Write `roost-node.bin` at address `0x0`:
-
     pip install "esptool<5"
-    esptool.py --chip esp32 write_flash 0x0 roost-node.bin
+
+New board, or to start clean (erases adoption and Wi-Fi):
+
+    esptool.py --chip esp32 write_flash 0x0 roost-node-full.bin
+
+Update a board and keep its settings:
+
+    esptool.py --chip esp32 write_flash 0x10000 roost-node-firmware.bin
 
 Or build and flash over USB: `pio run -d firmware -t upload`
 
@@ -22,4 +34,4 @@ Do this somewhere you trust: the setup password is public and the page is not en
 
 ## Reset
 While running, hold **BOOT** for 5 s, then release. Erases adoption, config and Wi-Fi.
-Flashing `roost-node.bin` at `0x0` also erases them.
+Flashing `roost-node-full.bin` at `0x0` also erases them.
