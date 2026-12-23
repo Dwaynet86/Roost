@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roost</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 640px; margin: 0 auto; padding: 16px; }
+  .node { border: 1px solid #8886; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .info { white-space: pre-line; margin: 8px 0; }
+  input, button { font: inherit; padding: 4px 8px; margin: 2px; }
+  input[type=number] { width: 5em; }
+</style>
+<h1>Roost</h1>
+<p id="msg"></p>
+<div id="nodes"></div>
+<script>
+const list = document.getElementById('nodes');
+const msg = document.getElementById('msg');
+const cards = new Map();
+
+function el(tag, props = {}) { return Object.assign(document.createElement(tag), props); }
+
+async function call(url, options) {
+  const res = await fetch(url, options);
+  const body = await res.json();
+  if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'invalid settings');
+  return body;
+}
+
+function makeCard(id) {
+  const card = el('div', { className: 'node' });
+  const c = {
+    card,
+    title: el('strong'),
+    info: el('div', { className: 'info' }),
+    name: el('input', { placeholder: 'Name', maxLength: 40 }),
+    interval: el('input', { type: 'number', min: 1, max: 3600, value: 10, title: 'Interval (seconds)' }),
+    save: el('button'),
+    forget: el('button', { textContent: 'Forget' }),
+    filled: false,
+  };
+  c.save.onclick = () => call('/api/nodes/' + id, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: c.name.value.trim(), interval_s: Number(c.interval.value) }),
+  }).then(() => { msg.textContent = ''; }).catch(e => { msg.textContent = e.message; });
+  c.forget.onclick = async () => {
+    if (!confirm('Forget this node?')) return;
+    try { await call('/api/nodes/' + id, { method: 'DELETE' }); }
+    catch (e) {
+      if (confirm(e.message + '. Remove it from the hub anyway? It will need a physical reset.'))
+        await call('/api/nodes/' + id + '?force=true', { method: 'DELETE' });
+    }
+  };
+  card.append(c.title, c.info, c.name, c.interval, el('span', { textContent: 's ' }), c.save, c.forget);
+  list.append(card);
+  return c;
+}
+
+async function refresh() {
+  try {
+    const nodes = await call('/api/nodes');
+    const ids = new Set(nodes.map(n => n.id));
+    for (const [id, c] of cards) if (!ids.has(id)) { c.card.remove(); cards.delete(id); }
+    for (const n of nodes) {
+      if (!cards.has(n.id)) cards.set(n.id, makeCard(n.id));
+      const c = cards.get(n.id);
+      c.title.textContent = `${n.name || n.id} (${n.status})`;
+      const lines = ['ID: ' + n.id];
+      for (const [k, v] of Object.entries(n.readings || {})) lines.push(`${k}: ${v}`);
+      if (n.age_s != null)
+        lines.push(`signal ${n.rssi} dBm, up ${n.uptime_s} s, updated ${Math.round(n.age_s)} s ago`);
+      c.info.textContent = lines.join('\n');
+      if (n.adopted && !c.filled) { c.name.value = n.name; c.interval.value = n.interval_s; c.filled = true; }
+      if (!n.adopted) c.filled = false;
+      c.save.textContent = n.adopted && n.status !== 'reset' ? 'Save' : 'Adopt';
+      c.save.hidden = c.name.hidden = c.interval.hidden = n.status === 'claimed elsewhere';
+      c.forget.hidden = !n.adopted;
+    }
+    if (!nodes.length) msg.textContent = 'Looking for nodes...';
+    else if (msg.textContent === 'Looking for nodes...') msg.textContent = '';
+  } catch (e) { msg.textContent = 'Hub unreachable'; }
+  setTimeout(refresh, 2000);
+}
+refresh();
+</script>

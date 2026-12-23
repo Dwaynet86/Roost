@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+# holds node tokens
+roost_nodes.json
+fake_*.json
+# Wi-Fi credentials
+secrets.h
