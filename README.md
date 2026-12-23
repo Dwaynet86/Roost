@@ -20,6 +20,11 @@ python tools/fake_node.py --id FAKE01   # second terminal, same venv
 
 Click **Adopt**, and fake readings start arriving.
 
+## Firmware updates
+The hub checks this repo's latest GitHub release every 15 minutes and marks any node whose
+version differs with an arrow that links to it. Set `ROOST_REPO=owner/name` for a fork, and
+`GITHUB_TOKEN` (read access) if the repo is private.
+
 ## Notes
 - Hub and nodes must be on the same network segment (mDNS). In Docker, use host networking.
 - The web page has **no login**. Keep it on a trusted network; never expose it to the internet.

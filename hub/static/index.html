@@ -47,6 +47,8 @@
   .signal { display:inline-flex; align-items:flex-end; gap:2px; margin-right:6px; }
   .signal i { width:4px; background:var(--line); }
   .signal i.lit { background:var(--ok); }
+  .upgrade { display:inline-block; margin-left:6px; width:20px; height:20px; border-radius:50%; text-align:center;
+             line-height:20px; background:var(--accent); color:#fff; font-weight:700; text-decoration:none; }
   .empty { padding:24px; text-align:center; color:var(--muted); }
   .foot { display:flex; justify-content:space-between; align-items:center; margin-top:12px; color:var(--muted); }
   dialog { border:0; border-radius:10px; padding:20px; width:320px; box-shadow:0 10px 40px #0004; }
@@ -159,7 +161,17 @@ function fillRow(row, n) {
   c[0].textContent = n.name || '—';
   c[1].textContent = n.id;
   c[2].textContent = n.host || '—';
-  c[3].textContent = n.fw || '—';
+  // Keep the same link between refreshes so a click isn't lost.
+  const version = JSON.stringify([n.fw, n.update]);
+  if (c[3].dataset.v !== version) {
+    c[3].dataset.v = version;
+    c[3].replaceChildren(n.fw || '—');
+    if (n.update && n.update.url.startsWith('https://github.com/')) {
+      const tip = `Update available: ${n.update.version} (device has ${n.fw})`;
+      c[3].append(el('a', { className: 'upgrade', textContent: '↑', href: n.update.url,
+                            target: '_blank', rel: 'noopener', title: tip, ariaLabel: tip }));
+    }
+  }
   c[4].replaceChildren(...(readings.length ? readings : ['—']));
   c[5].textContent = duration(n.age_s);
   c[6].replaceChildren(...signal(n.rssi));

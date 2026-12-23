@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import time
+import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,12 +22,34 @@ PING_S, TIMEOUT_S = 5, 15
 STATIC = Path(__file__).parent / "static"
 DB = Path(os.environ.get("ROOST_DB", Path(__file__).parent / "roost_nodes.json"))
 VALID_ID = re.compile(r"^[A-Za-z0-9-]{1,32}$")
+REPO = os.environ.get("ROOST_REPO", "Dwaynet86/Roost")
+RELEASE_CHECK_S = 900       # unauthenticated GitHub allows 60 requests per hour
+latest: dict[str, str] = {}        # newest firmware release: version, url
 
 records: dict[str, dict] = {}      # saved: token, name, interval_s, adopted, host, port
 seen: dict[str, dict] = {}         # current mDNS adverts
 live: dict[str, dict] = {}         # status and last data
 tasks: dict[str, asyncio.Task] = {}
 writers: dict[str, asyncio.StreamWriter] = {}
+
+
+def fetch_latest():
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "roost-hub"}
+    if token := os.environ.get("GITHUB_TOKEN"):      # only needed for a private repo
+        headers["Authorization"] = f"Bearer {token}"
+    url = f"https://api.github.com/repos/{REPO}/releases/latest"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as res:
+        release = json.load(res)
+    return {"version": release["tag_name"], "url": release["html_url"]}
+
+
+async def watch_releases():
+    while True:
+        try:
+            latest.update(await asyncio.to_thread(fetch_latest))
+        except (OSError, ValueError, KeyError) as error:     # keep the last answer
+            print("release check failed:", error)
+        await asyncio.sleep(RELEASE_CHECK_S)
 
 
 def save():
@@ -162,7 +185,9 @@ async def lifespan(app):
         start(node_id)
     azc = AsyncZeroconf(ip_version=IPVersion.V4Only)
     browser = AsyncServiceBrowser(azc.zeroconf, SERVICE, handlers=[on_change])
+    releases = asyncio.create_task(watch_releases())
     yield
+    releases.cancel()
     for node_id in list(tasks):
         stop(node_id)
     await browser.async_cancel()
@@ -189,7 +214,9 @@ def nodes():
         if rec := records.get(node_id):
             state = live.get(node_id, {})
             age = time.time() - state["last_data"] if "last_data" in state else None
-            out.append({**state, "id": node_id, "name": rec["name"],
+            fw = state.get("fw")
+            update = dict(latest) if fw and latest and fw != latest["version"] else None
+            out.append({**state, "update": update, "id": node_id, "name": rec["name"],
                         "interval_s": rec["interval_s"], "adopted": True, "host": rec["host"],
                         "status": state.get("status", "offline"), "age_s": age})
         else:

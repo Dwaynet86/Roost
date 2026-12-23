@@ -36,6 +36,9 @@ jobs:
         run: pip install platformio "esptool<5"
 
       - name: Build
+        env:
+          # On a release, stamp the tag exactly; otherwise version.py uses git describe
+          FW_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: pio run -d firmware
 
       - name: Collect firmware
