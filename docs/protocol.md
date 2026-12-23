@@ -1,4 +1,4 @@
-# Roost protocol, version 1
+# Roost protocol, version 2
 
 ## Discovery (mDNS)
 Each node advertises `_roost._tcp.local.` with TXT records:
@@ -7,7 +7,7 @@ Each node advertises `_roost._tcp.local.` with TXT records:
 |---|---|
 | `id` | unique node ID (letters, digits, `-`; up to 32) |
 | `claimed` | `0` or `1` |
-| `proto` | `1` |
+| `proto` | `2` |
 
 The node updates the advertisement when `claimed` changes.
 
@@ -18,22 +18,40 @@ maximum 1024 bytes per line. One hub connection at a time.
 ## Messages
 | Message | Direction | Fields |
 |---|---|---|
-| `hello` | node to hub, on connect | `id`, `fw`, `proto`, `claimed` |
-| `adopt` | hub to node | `token` (only accepted if unclaimed) |
-| `auth` | hub to node | `token` |
+| `hello` | node to hub, on connect | `id`, `fw`, `proto`, `claimed`, `nonce` (16 random bytes, hex) |
+| `adopt` | hub to node | `pub` (hub's ephemeral P-256 key, 65 bytes, hex); only if unclaimed |
+| `auth` | hub to node | `nonce`, `mac` |
 | `config` | hub to node | `name`, `interval_s` |
 | `data` | node to hub | `readings` (object), `rssi`, `uptime_s` |
-| `ack` | node to hub | `for` (message type) |
+| `update` | hub to node | `version`, `size`, `sig` (hex), `port` |
+| `ack` | node to hub | `for`; plus `pub` for `adopt`, `mac` for `auth` |
 | `error` | node to hub | `for`, `reason` |
 | `ping` / `pong` | hub / node | none |
-| `forget` | hub to node | none (erases token and config) |
+| `forget` | hub to node | none (erases key and config) |
+
+## Keys and authentication
+All MACs are HMAC-SHA256, written as lowercase hex.
+
+1. **Adopt:** ECDH on P-256. Both sides compute `K = SHA256(shared_x || "roost-v2" || id)`.
+2. **Auth:** with `t = id:node_nonce:hub_nonce`, the hub sends `HMAC(K, "hub:" + t)` and the
+   node answers `HMAC(K, "node:" + t)`.
+3. **Session key:** `S = HMAC(K, "session:" + node_nonce + ":" + hub_nonce)`.
+4. After the auth `ack`, every line is `<mac> <json>`, where `mac = HMAC(S, dir:seq:json)`,
+   `dir` is `h` or `n`, and `seq` counts from 0 in each direction. A bad MAC closes the connection.
+
+## Updates
+The node downloads `http://<hub>:<port>/firmware/<version>`, where `<hub>` is the address of the
+authenticated connection. It switches to the new image only if `sig` (ECDSA P-256 over SHA-256)
+matches the public key built into its firmware. It restarts and reports the new `fw`.
 
 ## Rules
-- Until `adopt` or `auth` succeeds, the node ignores everything else.
+- Until authentication succeeds, the node only accepts `adopt` and `auth`.
 - The hub pings every 5 s. Either side closes after 15 s of silence.
-- The node saves token and config to flash before sending `ack`.
-- Physical reset (hold BOOT while running) erases token and config.
+- The node saves the key to flash before acknowledging `adopt`.
+- Physical reset (hold BOOT while running) erases key, config and Wi-Fi.
 
-## Security
-The token travels in plain text. It prevents casual or accidental control, not
-someone capturing network traffic. Add encryption before controlling locks or mains relays.
+## Limits
+- Messages are authenticated, **not encrypted**: readings and names are visible on the network.
+- Adoption is not authenticated: an attacker actively impersonating a device at that moment
+  could intercept it.
+- Signing does not stop installing an older signed release.

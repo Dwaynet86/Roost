@@ -2,28 +2,29 @@
 
 One image for every ESP-WROOM-32 board. Sends fake readings for now.
 
+## One-time setup: signing key
+Nodes only install updates signed with your key. On your own computer:
+
+    pip install cryptography
+    python tools/make_signing_key.py
+
+Then add the contents of `roost_signing_key.pem` as the repository secret `ROOST_SIGNING_KEY`
+(**Settings → Secrets and variables → Actions**), commit `firmware/src/signing_key.h`, and back up
+the `.pem`. Do this **before** flashing: a build without the key refuses updates.
+
 ## Get it
 - **Released versions:** the repo's **Releases** page.
 - **Any other build:** **Actions → Build firmware →** a run **→ Artifacts → roost-node**, then unzip.
 
-To publish a release, push a version tag:
+To publish a signed release, push a version tag:
 
-    git tag v0.1.0 && git push origin v0.1.0
+    git tag v0.2.0 && git push origin v0.2.0
 
-The node reports its version to the hub (from `git describe`).
-
-## Flash
+## Flash over USB (once per board)
     pip install "esptool<5"
-
-New board, or to start clean (erases adoption and Wi-Fi):
-
     esptool.py --chip esp32 write_flash 0x0 roost-node-full.bin
 
-Update a board and keep its settings:
-
-    esptool.py --chip esp32 write_flash 0x10000 roost-node-firmware.bin
-
-Or build and flash over USB: `pio run -d firmware -t upload`
+This erases adoption and Wi-Fi. After this, update from the hub with the **↑** button.
 
 ## First boot
 1. On your phone, join the Wi-Fi network `roost-XXXXXX` (password `roost-setup`).
@@ -35,3 +36,7 @@ Do this somewhere you trust: the setup password is public and the page is not en
 ## Reset
 While running, hold **BOOT** for 5 s, then release. Erases adoption, config and Wi-Fi.
 Flashing `roost-node-full.bin` at `0x0` also erases them.
+
+## If an update goes wrong
+A failed or unsigned download leaves the old firmware running. There is no automatic rollback,
+so a signed build that crashes on boot has to be fixed over USB.

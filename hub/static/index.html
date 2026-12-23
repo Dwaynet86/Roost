@@ -42,13 +42,15 @@
   .chip { display:inline-block; background:var(--brand); color:#fff; border-radius:4px; padding:2px 8px; margin-right:4px; font-size:12px; font-weight:600; }
   .pill { display:inline-block; border-radius:99px; padding:2px 10px; font-size:12px; font-weight:600; color:#fff; background:var(--muted); }
   .pill.online { background:var(--ok); }
-  .pill.offline, .pill.rejected, .pill.reset { background:var(--bad); }
+  .pill.offline, .pill.rejected, .pill.reset, .pill.needs { background:var(--bad); }
   .pill.new, .pill.adopting { background:var(--warn); }
   .signal { display:inline-flex; align-items:flex-end; gap:2px; margin-right:6px; }
   .signal i { width:4px; background:var(--line); }
   .signal i.lit { background:var(--ok); }
   .upgrade { display:inline-block; margin-left:6px; width:20px; height:20px; border-radius:50%; text-align:center;
-             line-height:20px; background:var(--accent); color:#fff; font-weight:700; text-decoration:none; }
+             line-height:20px; background:var(--accent); color:#fff; font-weight:700; border:0; padding:0; cursor:pointer; }
+  .problem { display:block; color:var(--bad); font-size:12px; white-space:normal; max-width:200px; }
+  .pill.updating { background:var(--warn); }
   .empty { padding:24px; text-align:center; color:var(--muted); }
   .foot { display:flex; justify-content:space-between; align-items:center; margin-top:12px; color:var(--muted); }
   dialog { border:0; border-radius:10px; padding:20px; width:320px; box-shadow:0 10px 40px #0004; }
@@ -125,7 +127,7 @@ async function call(url, options) {
   return body;
 }
 const needsAdopt = n => !n.adopted || n.status === 'reset';
-const attention = n => ['offline', 'rejected', 'reset'].includes(n.status);
+const attention = n => ['offline', 'rejected', 'reset', 'needs USB update'].includes(n.status) || !!n.update_error;
 const matches = { all: () => true, online: n => n.status === 'online', attention, new: n => n.status === 'new' };
 
 function duration(s) {
@@ -161,16 +163,17 @@ function fillRow(row, n) {
   c[0].textContent = n.name || '—';
   c[1].textContent = n.id;
   c[2].textContent = n.host || '—';
-  // Keep the same link between refreshes so a click isn't lost.
-  const version = JSON.stringify([n.fw, n.update]);
+  // Only rebuild when something changes, so a click isn't lost.
+  const version = JSON.stringify([n.fw, n.update, n.status, n.update_error]);
   if (c[3].dataset.v !== version) {
     c[3].dataset.v = version;
     c[3].replaceChildren(n.fw || '—');
-    if (n.update && n.update.url.startsWith('https://github.com/')) {
-      const tip = `Update available: ${n.update.version} (device has ${n.fw})`;
-      c[3].append(el('a', { className: 'upgrade', textContent: '↑', href: n.update.url,
-                            target: '_blank', rel: 'noopener', title: tip, ariaLabel: tip }));
+    if (n.update && n.status === 'online') {
+      const tip = `Install ${n.update.version} (device has ${n.fw})`;
+      c[3].append(el('button', { className: 'upgrade', textContent: '↑', title: tip, ariaLabel: tip,
+                                 onclick: () => startUpdate(n.id, n.update.version, n.fw) }));
     }
+    if (n.update_error) c[3].append(el('span', { className: 'problem', textContent: n.update_error }));
   }
   c[4].replaceChildren(...(readings.length ? readings : ['—']));
   c[5].textContent = duration(n.age_s);
@@ -179,7 +182,7 @@ function fillRow(row, n) {
   c[8].replaceChildren(el('span', { className: 'pill ' + n.status, textContent: n.status }));
   row.button.textContent = needsAdopt(n) ? 'Adopt' : 'Edit';
   row.button.className = 'btn' + (needsAdopt(n) ? ' primary' : '');
-  row.button.hidden = n.status === 'claimed elsewhere';
+  row.button.hidden = !n.adopted && n.status !== 'new';
   row.tr.className = (attention(n) ? 'attention ' : '') + (n.status !== 'online' ? 'stale' : '');
 }
 
@@ -220,6 +223,12 @@ function render() {
     if (th.dataset.k === sortKey) th.setAttribute('aria-sort', sortDir > 0 ? 'ascending' : 'descending');
     else th.removeAttribute('aria-sort');
   }
+}
+
+async function startUpdate(id, to, from) {
+  if (!confirm(`Install ${to} on this node? It has ${from} and will restart.`)) return;
+  try { await call(`/api/nodes/${id}/update`, { method: 'PUT' }); }
+  catch (err) { alert(err.message); }
 }
 
 function openDialog(id) {

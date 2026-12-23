@@ -22,13 +22,14 @@ Click **Adopt**, and fake readings start arriving.
 
 ## Firmware updates
 The hub checks this repo's latest GitHub release every 15 minutes and marks any node whose
-version differs with an arrow that links to it. Set `ROOST_REPO=owner/name` for a fork, and
+version differs with an arrow. Click it to install the release over Wi-Fi (signed releases only;
+see [firmware/README.md](firmware/README.md)). Set `ROOST_REPO=owner/name` for a fork, and
 `GITHUB_TOKEN` (read access) if the repo is private.
 
 ## Notes
 - Hub and nodes must be on the same network segment (mDNS). In Docker, use host networking.
 - The web page has **no login**. Keep it on a trusted network; never expose it to the internet.
-- `hub/roost_nodes.json` holds node tokens. It is git-ignored; back it up.
+- `hub/roost_nodes.json` holds node keys. It is git-ignored; back it up.
 
 ## Layout
 `hub/` Python app, `firmware/` ESP32 code, `tools/` fake node, `docs/` protocol.

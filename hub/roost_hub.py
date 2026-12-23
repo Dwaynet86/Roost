@@ -1,6 +1,8 @@
-"""Roost hub: discovers nodes over mDNS, adopts them and serves a status page."""
+"""Roost hub: discovers nodes over mDNS, adopts them, updates them and serves a status page."""
 import argparse
 import asyncio
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -11,14 +13,20 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from zeroconf import IPVersion, ServiceStateChange
 from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo, AsyncZeroconf
 
 SERVICE = "_roost._tcp.local."
 PING_S, TIMEOUT_S = 5, 15
+PROTO = 2
+UPDATE_TIMEOUT_S = 180
+APP_ASSET = "roost-node-firmware.bin"
+MAX_FIRMWARE = 0x1E0000     # one app slot
 STATIC = Path(__file__).parent / "static"
 DB = Path(os.environ.get("ROOST_DB", Path(__file__).parent / "roost_nodes.json"))
 VALID_ID = re.compile(r"^[A-Za-z0-9-]{1,32}$")
@@ -26,11 +34,13 @@ REPO = os.environ.get("ROOST_REPO", "Dwaynet86/Roost")
 RELEASE_CHECK_S = 900       # unauthenticated GitHub allows 60 requests per hour
 latest: dict[str, str] = {}        # newest firmware release: version, url
 
-records: dict[str, dict] = {}      # saved: token, name, interval_s, adopted, host, port
+records: dict[str, dict] = {}      # saved: key, name, interval_s, adopted, host, port
 seen: dict[str, dict] = {}         # current mDNS adverts
 live: dict[str, dict] = {}         # status and last data
 tasks: dict[str, asyncio.Task] = {}
-writers: dict[str, asyncio.StreamWriter] = {}
+links: dict[str, "Link"] = {}      # authenticated connections
+firmware: dict[str, tuple] = {}    # version -> (image, signature)
+web_port = int(os.environ.get("ROOST_PORT", 8000))
 
 
 def fetch_latest():
@@ -40,7 +50,18 @@ def fetch_latest():
     url = f"https://api.github.com/repos/{REPO}/releases/latest"
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as res:
         release = json.load(res)
-    return {"version": release["tag_name"], "url": release["html_url"]}
+    assets = {a["name"]: a["browser_download_url"] for a in release.get("assets", [])}
+    return {"version": release["tag_name"], "url": release["html_url"],
+            "bin": assets.get(APP_ASSET), "sig": assets.get(APP_ASSET + ".sig")}
+
+
+def download(url, limit):
+    request = urllib.request.Request(url, headers={"User-Agent": "roost-hub"})
+    with urllib.request.urlopen(request, timeout=60) as res:
+        data = res.read(limit + 1)
+    if not data or len(data) > limit:
+        raise ValueError("unexpected file size")
+    return data
 
 
 async def watch_releases():
@@ -59,31 +80,84 @@ def save():
     tmp.replace(DB)
 
 
-async def send(writer, type_, **fields):
-    writer.write((json.dumps({"type": type_, **fields}) + "\n").encode())
-    await writer.drain()
+def mac(key, text):
+    return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
 
 
-async def recv(reader):
-    line = await asyncio.wait_for(reader.readline(), TIMEOUT_S)
-    if not line:
-        raise ConnectionError("node closed the connection")
-    msg = json.loads(line)
-    if not isinstance(msg, dict):
-        raise ValueError("message is not an object")
-    return msg
+class Link:
+    """One node connection. After authentication every line carries a MAC."""
+
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+        self.key = None
+        self.sent = self.received = 0
+
+    async def send(self, type_, **fields):
+        body = json.dumps({"type": type_, **fields})
+        if self.key:
+            body = mac(self.key, f"h:{self.sent}:{body}") + " " + body
+            self.sent += 1
+        self.writer.write((body + "\n").encode())
+        await self.writer.drain()
+
+    async def recv(self):
+        line = await asyncio.wait_for(self.reader.readline(), TIMEOUT_S)
+        if not line:
+            raise ConnectionError("node closed the connection")
+        body = line.decode().rstrip("\n")
+        if self.key:
+            tag, _, body = body.partition(" ")
+            if not hmac.compare_digest(tag.encode(), mac(self.key, f"n:{self.received}:{body}").encode()):
+                raise ConnectionError("bad message signature")
+            self.received += 1
+        msg = json.loads(body)
+        if not isinstance(msg, dict):
+            raise ValueError("message is not an object")
+        return msg
+
+    async def expect_ack(self, for_):
+        msg = await self.recv()
+        if msg.get("type") != "ack" or msg.get("for") != for_:
+            raise PermissionError(str(msg.get("reason", f"no ack for {for_}")))
+        return msg
 
 
-async def expect_ack(reader, for_):
-    msg = await recv(reader)
-    if msg.get("type") != "ack" or msg.get("for") != for_:
-        raise PermissionError(msg.get("reason", f"no ack for {for_}"))
+async def adopt(link, node_id, rec):
+    """Agree on a key with ECDH; the key itself never crosses the network."""
+    private = ec.generate_private_key(ec.SECP256R1())
+    public = private.public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    await link.send("adopt", pub=public.hex())
+    reply = await link.expect_ack("adopt")
+    peer = ec.EllipticCurvePublicKey.from_encoded_point(
+        ec.SECP256R1(), bytes.fromhex(str(reply.get("pub", ""))))
+    shared = private.exchange(ec.ECDH(), peer)
+    rec["key"] = hashlib.sha256(shared + b"roost-v2" + node_id.encode()).hexdigest()
+    save()
 
 
-async def ping(writer):
+async def authenticate(link, node_id, key, node_nonce):
+    nonce = secrets.token_hex(16)
+    transcript = f"{node_id}:{node_nonce}:{nonce}"
+    await link.send("auth", nonce=nonce, mac=mac(key, "hub:" + transcript))
+    reply = await link.expect_ack("auth")
+    if not hmac.compare_digest(str(reply.get("mac", "")).encode(), mac(key, "node:" + transcript).encode()):
+        raise PermissionError("node could not prove it has the key")
+    link.key = hmac.new(key, f"session:{node_nonce}:{nonce}".encode(), hashlib.sha256).digest()
+
+
+async def ping(link):
     while True:
         await asyncio.sleep(PING_S)
-        await send(writer, "ping")
+        await link.send("ping")
+
+
+def finish_update(state, error=None):
+    state.pop("updating", None)
+    if error:
+        state["update_error"] = error
+    else:
+        state.pop("update_error", None)
 
 
 async def session(node_id):
@@ -94,38 +168,48 @@ async def session(node_id):
         try:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(rec["host"], rec["port"], limit=4096), 5)
-            hello = await recv(reader)
+            link = Link(reader, writer)
+            hello = await link.recv()
             if hello.get("type") != "hello" or hello.get("id") != node_id:
                 raise ValueError("unexpected hello")
             state["fw"] = str(hello.get("fw", ""))[:32]
-            if hello.get("claimed"):
-                await send(writer, "auth", token=rec["token"])
-                await expect_ack(reader, "auth")
-            elif not rec["adopted"]:
-                await send(writer, "adopt", token=rec["token"])
-                await expect_ack(reader, "adopt")
-            else:
-                state["status"] = "reset"      # wiped since we adopted it
+            if hello.get("proto") != PROTO:
+                state["status"] = "needs USB update"
                 await asyncio.sleep(PING_S)
                 continue
+            if not hello.get("claimed"):
+                if rec["adopted"]:
+                    state["status"] = "reset"      # wiped since we adopted it
+                    await asyncio.sleep(PING_S)
+                    continue
+                await adopt(link, node_id, rec)
+            if not rec.get("key"):
+                raise PermissionError("claimed by another hub")
+            await authenticate(link, node_id, bytes.fromhex(rec["key"]), str(hello.get("nonce", "")))
             rec["adopted"] = True
             save()
-            await send(writer, "config", name=rec["name"], interval_s=rec["interval_s"])
-            await expect_ack(reader, "config")
-            writers[node_id] = writer
+            if update := state.get("updating"):
+                # A new connection means the node rebooted or dropped out.
+                finish_update(state, None if state["fw"] == update["version"]
+                              else f"update did not take; still on {state['fw']}")
+            await link.send("config", name=rec["name"], interval_s=rec["interval_s"])
+            await link.expect_ack("config")
+            links[node_id] = link
             state["status"] = "online"
-            pinger = asyncio.create_task(ping(writer))
+            pinger = asyncio.create_task(ping(link))
             while True:
-                msg = await recv(reader)
+                msg = await link.recv()
                 if msg.get("type") == "data" and isinstance(msg.get("readings"), dict):
                     state.update(readings=msg["readings"], rssi=msg.get("rssi"),
                                  uptime_s=msg.get("uptime_s"), last_data=time.time())
+                elif msg.get("type") == "error" and msg.get("for") == "update":
+                    finish_update(state, str(msg.get("reason", "update failed"))[:100])
         except PermissionError:
             state["status"] = "rejected"
         except (OSError, ValueError, asyncio.TimeoutError):
             state["status"] = "offline"
         finally:
-            writers.pop(node_id, None)
+            links.pop(node_id, None)
             if pinger:
                 pinger.cancel()
             if writer:
@@ -156,7 +240,8 @@ async def resolve(zc, name, delay=0):
     if not VALID_ID.match(node_id) or not addresses:
         return
     seen[node_id] = {"service": name, "host": addresses[0], "port": info.port,
-                     "claimed": props.get("claimed") == "1"}
+                     "claimed": props.get("claimed") == "1",
+                     "current": props.get("proto") == str(PROTO)}
     if rec := records.get(node_id):
         if (rec["host"], rec["port"]) != (addresses[0], info.port):
             rec.update(host=addresses[0], port=info.port)
@@ -180,7 +265,8 @@ def on_change(zeroconf, service_type, name, state_change):
 @asynccontextmanager
 async def lifespan(app):
     if DB.exists():
-        records.update(json.loads(DB.read_text()))
+        # Records from protocol v1 have no key; those nodes must be adopted again.
+        records.update({k: v for k, v in json.loads(DB.read_text()).items() if "token" not in v})
     for node_id in records:
         start(node_id)
     azc = AsyncZeroconf(ip_version=IPVersion.V4Only)
@@ -214,14 +300,19 @@ def nodes():
         if rec := records.get(node_id):
             state = live.get(node_id, {})
             age = time.time() - state["last_data"] if "last_data" in state else None
+            if (job := state.get("updating")) and time.time() - job["since"] > UPDATE_TIMEOUT_S:
+                finish_update(state, "update timed out")
             fw = state.get("fw")
             update = dict(latest) if fw and latest and fw != latest["version"] else None
             out.append({**state, "update": update, "id": node_id, "name": rec["name"],
                         "interval_s": rec["interval_s"], "adopted": True, "host": rec["host"],
-                        "status": state.get("status", "offline"), "age_s": age})
+                        "status": "updating" if "updating" in state else state.get("status", "offline"),
+                        "age_s": age})
         else:
-            out.append({"id": node_id, "adopted": False, "host": seen[node_id]["host"],
-                        "status": "claimed elsewhere" if seen[node_id]["claimed"] else "new"})
+            advert = seen[node_id]
+            status = ("needs USB update" if not advert["current"]
+                      else "claimed elsewhere" if advert["claimed"] else "new")
+            out.append({"id": node_id, "adopted": False, "host": advert["host"], "status": status})
     return out
 
 
@@ -233,16 +324,16 @@ async def put_node(node_id: str, settings: Settings):
     if not rec and not advert:
         raise HTTPException(404, "unknown node")
     if not rec or live.get(node_id, {}).get("status") == "reset":
-        if not advert or advert["claimed"]:
+        if not advert or advert["claimed"] or not advert["current"]:
             raise HTTPException(409, "node is not available for adoption")
         stop(node_id)
-        rec = records[node_id] = {"token": secrets.token_hex(16), "adopted": False,
+        rec = records[node_id] = {"key": None, "adopted": False,
                                   "host": advert["host"], "port": advert["port"]}
         live[node_id] = {"status": "adopting"}
     rec.update(settings.model_dump())
     save()
-    if writer := writers.get(node_id):
-        await send(writer, "config", **settings.model_dump())
+    if link := links.get(node_id):
+        await link.send("config", **settings.model_dump())
     start(node_id)
     return {"ok": True}
 
@@ -251,9 +342,9 @@ async def put_node(node_id: str, settings: Settings):
 async def delete_node(node_id: str, force: bool = False):
     if node_id not in records:
         raise HTTPException(404, "unknown node")
-    writer = writers.get(node_id)
-    if writer:
-        await send(writer, "forget")
+    link = links.get(node_id)
+    if link:
+        await link.send("forget")
         await asyncio.sleep(0.2)
         if node_id in seen:
             seen[node_id]["claimed"] = False   # don't wait for the next advert
@@ -266,9 +357,42 @@ async def delete_node(node_id: str, force: bool = False):
     return {"ok": True}
 
 
+@app.put("/api/nodes/{node_id}/update")
+async def update_node(node_id: str):
+    """Tell a node to install the latest release."""
+    link, state, release = links.get(node_id), live.get(node_id, {}), dict(latest)
+    if not link:
+        raise HTTPException(409, "node is not online")
+    if "updating" in state:
+        raise HTTPException(409, "already updating")
+    if not release.get("bin") or not release.get("sig"):
+        raise HTTPException(409, "the latest release has no signed firmware")
+    version = release["version"]
+    state["updating"] = {"version": version, "since": time.time()}
+    state.pop("update_error", None)
+    try:
+        if version not in firmware:
+            firmware[version] = (await asyncio.to_thread(download, release["bin"], MAX_FIRMWARE),
+                                 await asyncio.to_thread(download, release["sig"], 80))
+        image, signature = firmware[version]
+        await link.send("update", version=version, size=len(image), sig=signature.hex(), port=web_port)
+    except (OSError, ValueError) as error:
+        finish_update(state, "could not send update")
+        raise HTTPException(502, f"could not send update: {error}")
+    return {"ok": True}
+
+
+@app.get("/firmware/{version}")
+def get_firmware(version: str):
+    if version not in firmware:
+        raise HTTPException(404, "unknown firmware")
+    return Response(firmware[version][0], media_type="application/octet-stream")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
+    web_port = args.port
     uvicorn.run(app, host=args.host, port=args.port)

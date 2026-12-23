@@ -51,6 +51,14 @@ jobs:
           python -m esptool --chip esp32 merge_bin -o out/roost-node-full.bin \
             0x1000 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$BOOT_APP0" 0x10000 "$B/firmware.bin"
 
+      - name: Sign release firmware
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          ROOST_SIGNING_KEY: ${{ secrets.ROOST_SIGNING_KEY }}
+        run: |
+          pip install cryptography
+          python tools/sign_firmware.py out/roost-node-firmware.bin
+
       - uses: actions/upload-artifact@v6
         with:
           name: roost-node

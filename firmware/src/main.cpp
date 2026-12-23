@@ -1,10 +1,16 @@
-// Roost node, protocol v1 (see docs/protocol.md). Readings are fake for now.
+// Roost node, protocol v2 (see docs/protocol.md). Readings are fake for now.
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
+#include <HTTPClient.h>
 #include <Preferences.h>
+#include <Update.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
+#include <mbedtls/sha256.h>
+
+#include "crypto.h"
+#include "signing_key.h"
 
 #ifndef FW_VERSION              // normally set by version.py
 #define FW_VERSION "dev"
@@ -22,18 +28,73 @@ WiFiManager wm;
 WiFiServer server(PORT);
 WiFiClient client;
 
-String nodeId, token, nodeName, line;
+String nodeId, nodeName, line;
+uint8_t key[32], sessionKey[32];          // key: shared with the hub at adoption
+bool claimed = false;
+String nonce;
+uint32_t seqIn = 0, seqOut = 0;
+
+// Update in progress
+HTTPClient http;
+WiFiClient download;
+mbedtls_sha256_context sha;
+bool updating = false;
+size_t updateSize = 0, updateDone = 0, sigLen = 0;
+uint8_t sig[80];
+uint32_t lastChunk = 0;
 uint32_t intervalS = 10;
 bool authed = false, configured = false;
 uint32_t lastRx = 0, lastData = 0;
 
-void advertiseClaimed() {
-  MDNS.addServiceTxt("roost", "tcp", "claimed", token.length() ? "1" : "0");
+int rng(void *, unsigned char *out, size_t len) {
+  esp_fill_random(out, len);               // hardware RNG, seeded by the radio
+  return 0;
 }
 
+String toHex(const uint8_t *data, size_t len) {
+  static const char digits[] = "0123456789abcdef";
+  String out;
+  out.reserve(len * 2);
+  for (size_t i = 0; i < len; i++) {
+    out += digits[data[i] >> 4];
+    out += digits[data[i] & 15];
+  }
+  return out;
+}
+
+// Returns the number of bytes, or 0 if the text isn't valid hex or doesn't fit.
+size_t fromHex(const String &text, uint8_t *out, size_t max) {
+  if (text.length() % 2 || text.length() / 2 > max) return 0;
+  for (size_t i = 0; i < text.length(); i++)
+    if (!isxdigit((unsigned char)text[i])) return 0;
+  for (size_t i = 0; i < text.length() / 2; i++)
+    out[i] = strtoul(text.substring(i * 2, i * 2 + 2).c_str(), nullptr, 16);
+  return text.length() / 2;
+}
+
+String hmacHex(const uint8_t *k, const String &text) {
+  uint8_t mac[32];
+  roostHmac(k, (const uint8_t *)text.c_str(), text.length(), mac);
+  return toHex(mac, 32);
+}
+
+// Compares without leaking where the first difference is.
+bool sameText(const String &a, const String &b) {
+  if (a.length() != b.length()) return false;
+  uint8_t diff = 0;
+  for (size_t i = 0; i < a.length(); i++) diff |= a[i] ^ b[i];
+  return diff == 0;
+}
+
+void advertiseClaimed() {
+  MDNS.addServiceTxt("roost", "tcp", "claimed", claimed ? "1" : "0");
+}
+
+// After authentication every line is "<mac> <json>".
 void sendJson(const JsonDocument &doc) {
   String out;
   serializeJson(doc, out);
+  if (authed) out = hmacHex(sessionKey, "n:" + String(seqOut++) + ":" + out) + " " + out;
   out += '\n';
   client.print(out);
 }
@@ -58,41 +119,143 @@ void sendData() {
   lastData = millis();
 }
 
+void stopUpdate(const char *reason) {
+  if (!updating) return;
+  updating = false;
+  Update.abort();
+  mbedtls_sha256_free(&sha);
+  http.end();
+  Serial.printf("update failed: %s\n", reason);
+  if (client.connected() && authed) reply("error", "update", reason);
+}
+
 void dropClient() {
+  stopUpdate("hub disconnected");
   client.stop();
   line = "";
   authed = configured = false;
 }
 
+void adopt(const JsonDocument &msg) {
+  if (claimed) return reply("error", "adopt", "not allowed");
+  uint8_t peer[65], ours[65], fresh[32];
+  if (fromHex(msg["pub"] | "", peer, sizeof(peer)) != sizeof(peer) ||
+      !roostKeyExchange(peer, nodeId.c_str(), ours, fresh, rng))
+    return reply("error", "adopt", "key exchange failed");
+  if (prefs.putBytes("key", fresh, 32) != 32) return reply("error", "adopt", "flash write failed");
+  memcpy(key, fresh, 32);
+  claimed = true;
+  advertiseClaimed();
+  lastRx = millis();
+
+  JsonDocument doc;
+  doc["type"] = "ack";
+  doc["for"] = "adopt";
+  doc["pub"] = toHex(ours, sizeof(ours));
+  sendJson(doc);
+}
+
+// Both sides prove they hold the key without sending it.
+void authenticate(const JsonDocument &msg) {
+  String hubNonce = msg["nonce"] | "";
+  String proof = msg["mac"] | "";
+  String transcript = nodeId + ":" + nonce + ":" + hubNonce;
+  if (!claimed || hubNonce.length() != 32 || !sameText(proof, hmacHex(key, "hub:" + transcript)))
+    return reply("error", "auth", "not allowed");
+
+  String session = "session:" + nonce + ":" + hubNonce;
+  roostHmac(key, (const uint8_t *)session.c_str(), session.length(), sessionKey);
+
+  JsonDocument doc;
+  doc["type"] = "ack";
+  doc["for"] = "auth";
+  doc["mac"] = hmacHex(key, "node:" + transcript);
+  sendJson(doc);                           // still unframed
+  authed = true;
+  seqIn = seqOut = 0;
+  lastRx = millis();
+}
+
+void startUpdate(const JsonDocument &msg) {
+  if (updating) return;
+  if (!strlen(SIGNING_PUBLIC_KEY)) return reply("error", "update", "no signing key in this build");
+  String version = msg["version"] | "";
+  long size = msg["size"] | 0L;
+  long port = msg["port"] | 0L;
+  sigLen = fromHex(msg["sig"] | "", sig, sizeof(sig));
+  if (!version.length() || version.length() > 32 || version.indexOf('/') >= 0 || size <= 0 ||
+      port <= 0 || port > 65535 || !sigLen)
+    return reply("error", "update", "invalid request");
+
+  // Always fetch from the hub we're talking to.
+  String url = "http://" + client.remoteIP().toString() + ":" + String(port) + "/firmware/" + version;
+  http.setConnectTimeout(5000);
+  http.setTimeout(5000);
+  if (!http.begin(download, url)) return reply("error", "update", "bad URL");
+  if (http.GET() != HTTP_CODE_OK || http.getSize() != size) {
+    http.end();
+    return reply("error", "update", "download failed");
+  }
+  if (!Update.begin(size)) {
+    http.end();
+    return reply("error", "update", "not enough space");
+  }
+  mbedtls_sha256_init(&sha);
+  mbedtls_sha256_starts_ret(&sha, 0);
+  updateSize = size;
+  updateDone = 0;
+  updating = true;
+  lastChunk = lastRx = millis();
+  reply("ack", "update");
+}
+
+// Downloads a piece per loop, so pings keep being answered.
+void continueUpdate() {
+  if (!updating) return;
+  static uint8_t buf[4096];
+  WiFiClient *stream = http.getStreamPtr();
+  size_t n = min((size_t)stream->available(), min(sizeof(buf), updateSize - updateDone));
+  if (n) {
+    n = stream->read(buf, n);
+    if (Update.write(buf, n) != n) return stopUpdate("flash write failed");
+    mbedtls_sha256_update_ret(&sha, buf, n);
+    updateDone += n;
+    lastChunk = millis();
+  } else if (millis() - lastChunk > 15000) {
+    return stopUpdate("download stalled");
+  }
+  if (updateDone < updateSize) return;
+
+  uint8_t hash[32];
+  mbedtls_sha256_finish_ret(&sha, hash);
+  // The boot partition only changes in Update.end(), after the signature checks out.
+  if (!roostVerify(SIGNING_PUBLIC_KEY, hash, sig, sigLen)) return stopUpdate("bad signature");
+  if (!Update.end()) return stopUpdate("could not finish");
+  Serial.println("update installed, restarting");
+  client.stop();
+  delay(200);
+  ESP.restart();
+}
+
 // Returns false if the connection should be closed.
 bool handle(const String &text) {
+  String body = text;
+  if (authed) {
+    int space = text.indexOf(' ');
+    if (space != 64) return false;
+    body = text.substring(space + 1);
+    if (!sameText(text.substring(0, space), hmacHex(sessionKey, "h:" + String(seqIn++) + ":" + body)))
+      return false;                        // forged, replayed or out of order
+  }
   JsonDocument msg;
-  if (deserializeJson(msg, text)) return false;
+  if (deserializeJson(msg, body)) return false;
   String type = msg["type"] | "";
 
-  if (type == "adopt" || type == "auth") {
-    String offered = msg["token"] | "";
-    bool ok = offered.length() > 0 && offered.length() <= 64 &&
-              (type == "adopt" ? token.length() == 0 : offered == token);
-    if (!ok) {
-      reply("error", type.c_str(), "not allowed");
-      return true;
-    }
-    if (type == "adopt") {
-      if (!prefs.putString("token", offered)) {
-        reply("error", "adopt", "flash write failed");
-        return true;
-      }
-      token = offered;
-      advertiseClaimed();
-    }
-    authed = true;
-    lastRx = millis();
-    reply("ack", type.c_str());
+  if (!authed) {                           // ignore everything else
+    if (type == "adopt") adopt(msg);
+    else if (type == "auth") authenticate(msg);
     return true;
   }
-
-  if (!authed) return true;               // ignore everything else
   lastRx = millis();
 
   if (type == "config") {
@@ -114,9 +277,13 @@ bool handle(const String &text) {
     JsonDocument doc;
     doc["type"] = "pong";
     sendJson(doc);
+  } else if (type == "update") {
+    startUpdate(msg);
   } else if (type == "forget") {
     prefs.clear();                        // keeps Wi-Fi details
-    token = nodeName = "";
+    claimed = false;
+    memset(key, 0, sizeof(key));
+    nodeName = "";
     intervalS = 10;
     advertiseClaimed();
     Serial.println("forgotten");
@@ -135,13 +302,17 @@ void acceptClient() {
   dropClient();
   client = incoming;
   lastRx = millis();
+  uint8_t random16[16];
+  esp_fill_random(random16, sizeof(random16));
+  nonce = toHex(random16, sizeof(random16));
 
   JsonDocument doc;
   doc["type"] = "hello";
   doc["id"] = nodeId;
   doc["fw"] = FW_VERSION;
-  doc["proto"] = 1;
-  doc["claimed"] = token.length() > 0;
+  doc["proto"] = 2;
+  doc["claimed"] = claimed;
+  doc["nonce"] = nonce;
   sendJson(doc);
 }
 
@@ -192,7 +363,7 @@ void setup() {
   pinMode(BUTTON, INPUT_PULLUP);
 
   prefs.begin("roost");
-  token = prefs.getString("token", "");
+  claimed = prefs.getBytesLength("key") == 32 && prefs.getBytes("key", key, 32) == 32;
   nodeName = prefs.getString("name", "");
   intervalS = prefs.getUInt("interval", 10);
 
@@ -218,7 +389,7 @@ void setup() {
   }
   MDNS.addService("roost", "tcp", PORT);
   MDNS.addServiceTxt("roost", "tcp", "id", nodeId.c_str());
-  MDNS.addServiceTxt("roost", "tcp", "proto", "1");
+  MDNS.addServiceTxt("roost", "tcp", "proto", "2");
   advertiseClaimed();
 
   Serial.printf("node %s at %s:%u\n", id, WiFi.localIP().toString().c_str(), PORT);
@@ -231,5 +402,6 @@ void loop() {
   else if (millis() - lastOnline > 60000) ESP.restart();
   acceptClient();
   serveClient();
-  delay(10);
+  continueUpdate();
+  delay(updating ? 1 : 10);
 }

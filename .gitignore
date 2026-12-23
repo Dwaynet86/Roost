@@ -1,9 +1,12 @@
 __pycache__/
 *.pyc
 .venv/
-# holds node tokens
+# holds node keys
 roost_nodes.json
 fake_*.json
 # Wi-Fi credentials
 secrets.h
 .pio/
+# firmware signing key (private)
+roost_signing_key.pem
+*.pem
