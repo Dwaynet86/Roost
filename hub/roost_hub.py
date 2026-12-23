@@ -120,7 +120,9 @@ def stop(node_id):
         task.cancel()
 
 
-async def resolve(zc, name):
+async def resolve(zc, name, delay=0):
+    # After an update, the old record stays cached for about a second.
+    await asyncio.sleep(delay)
     info = AsyncServiceInfo(SERVICE, name)
     if not await info.async_request(zc, 3000):
         return
@@ -146,7 +148,8 @@ def on_change(zeroconf, service_type, name, state_change):
         for node_id in [i for i, s in seen.items() if s["service"] == name]:
             del seen[node_id]
         return
-    task = asyncio.ensure_future(resolve(zeroconf, name))
+    delay = 1.5 if state_change is ServiceStateChange.Updated else 0
+    task = asyncio.ensure_future(resolve(zeroconf, name, delay))
     background.add(task)
     task.add_done_callback(background.discard)
 
@@ -187,10 +190,10 @@ def nodes():
             state = live.get(node_id, {})
             age = time.time() - state["last_data"] if "last_data" in state else None
             out.append({**state, "id": node_id, "name": rec["name"],
-                        "interval_s": rec["interval_s"], "adopted": True,
+                        "interval_s": rec["interval_s"], "adopted": True, "host": rec["host"],
                         "status": state.get("status", "offline"), "age_s": age})
         else:
-            out.append({"id": node_id, "adopted": False,
+            out.append({"id": node_id, "adopted": False, "host": seen[node_id]["host"],
                         "status": "claimed elsewhere" if seen[node_id]["claimed"] else "new"})
     return out
 
@@ -225,6 +228,8 @@ async def delete_node(node_id: str, force: bool = False):
     if writer:
         await send(writer, "forget")
         await asyncio.sleep(0.2)
+        if node_id in seen:
+            seen[node_id]["claimed"] = False   # don't wait for the next advert
     elif not force:
         raise HTTPException(409, "node is offline")
     stop(node_id)
