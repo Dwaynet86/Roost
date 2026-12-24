@@ -99,7 +99,7 @@ class Node:
 
         async def readings():
             while True:
-                await send("data", rssi=random.randint(-70, -40),
+                await send("data", sensors=["FAKE@0x00"], rssi=random.randint(-70, -40),
                            uptime_s=int(time.time() - started),
                            readings={"temp_c": round(random.uniform(19, 24), 1),
                                      "humidity": random.randint(35, 55)})

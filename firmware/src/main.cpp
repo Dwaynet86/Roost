@@ -1,4 +1,4 @@
-// Roost node, protocol v2 (see docs/protocol.md). Readings are fake for now.
+// Roost node, protocol v2 (see docs/protocol.md). Readings come from auto-detected I2C sensors.
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
@@ -10,6 +10,7 @@
 #include <mbedtls/sha256.h>
 
 #include "crypto.h"
+#include "sensors.h"
 #include "signing_key.h"
 
 #ifndef FW_VERSION              // normally set by version.py
@@ -113,8 +114,7 @@ void sendData() {
   doc["rssi"] = WiFi.RSSI();
   doc["uptime_s"] = millis() / 1000;
   JsonObject readings = doc["readings"].to<JsonObject>();
-  readings["temp_c"] = random(190, 240) / 10.0;   // fake
-  readings["humidity"] = random(35, 56);          // fake
+  readSensors(readings, doc["sensors"].to<JsonArray>());
   sendJson(doc);
   lastData = millis();
 }
@@ -361,6 +361,8 @@ void checkButton() {
 void setup() {
   Serial.begin(115200);
   pinMode(BUTTON, INPUT_PULLUP);
+  Wire.begin();                            // SDA 21, SCL 22
+  Wire.setTimeOut(50);
 
   prefs.begin("roost");
   claimed = prefs.getBytesLength("key") == 32 && prefs.getBytes("key", key, 32) == 32;
@@ -403,5 +405,10 @@ void loop() {
   acceptClient();
   serveClient();
   continueUpdate();
+  static uint32_t lastScan = 0;
+  if (!updating && millis() - lastScan >= 5000) {
+    lastScan = millis();
+    if (scanSensors() && configured) sendData();   // show changes right away
+  }
   delay(updating ? 1 : 10);
 }

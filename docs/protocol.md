@@ -22,7 +22,7 @@ maximum 1024 bytes per line. One hub connection at a time.
 | `adopt` | hub to node | `pub` (hub's ephemeral P-256 key, 65 bytes, hex); only if unclaimed |
 | `auth` | hub to node | `nonce`, `mac` |
 | `config` | hub to node | `name`, `interval_s` |
-| `data` | node to hub | `readings` (object), `rssi`, `uptime_s` |
+| `data` | node to hub | `readings` (object), `sensors` (e.g. `BME280@0x76`), `rssi`, `uptime_s` |
 | `update` | hub to node | `version`, `size`, `sig` (hex), `port` |
 | `ack` | node to hub | `for`; plus `pub` for `adopt`, `mac` for `auth` |
 | `error` | node to hub | `for`, `reason` |
@@ -43,6 +43,10 @@ All MACs are HMAC-SHA256, written as lowercase hex.
 The node downloads `http://<hub>:<port>/firmware/<version>`, where `<hub>` is the address of the
 authenticated connection. It switches to the new image only if `sig` (ECDSA P-256 over SHA-256)
 matches the public key built into its firmware. It restarts and reports the new `fw`.
+
+## Readings
+`temp_c`, `humidity`, `pressure_hpa`, `gas_kohm`, `lux`, `accel_x/y/z` (m/s²), `voltage_v`,
+`current_ma`, `power_mw`. A second sensor with the same measurement adds `_2`, `_3`...
 
 ## Rules
 - Until authentication succeeds, the node only accepts `adopt` and `auth`.

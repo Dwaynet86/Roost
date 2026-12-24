@@ -200,7 +200,9 @@ async def session(node_id):
             while True:
                 msg = await link.recv()
                 if msg.get("type") == "data" and isinstance(msg.get("readings"), dict):
+                    found = msg.get("sensors")
                     state.update(readings=msg["readings"], rssi=msg.get("rssi"),
+                                 sensors=[str(x)[:20] for x in found[:8]] if isinstance(found, list) else [],
                                  uptime_s=msg.get("uptime_s"), last_data=time.time())
                 elif msg.get("type") == "error" and msg.get("for") == "update":
                     finish_update(state, str(msg.get("reason", "update failed"))[:100])

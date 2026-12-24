@@ -1,6 +1,19 @@
 # Firmware
 
-One image for every ESP-WROOM-32 board. Sends fake readings for now.
+One image for every ESP-WROOM-32 board.
+
+## Sensors
+Wire to **3V3, GND, SDA = GPIO 21, SCL = GPIO 22**. Power off while wiring. Detected automatically:
+
+| Sensor | Address |
+|---|---|
+| BME280, BME680 | 0x76, 0x77 |
+| BH1750 | 0x23, 0x5C |
+| ADXL345 | 0x53, 0x1D |
+| LIS3DH | 0x18, 0x19 |
+| INA219, INA260 | 0x40–0x4F |
+
+Up to 8 at once, each on its own address.
 
 ## One-time setup: signing key
 Nodes only install updates signed with your key. On your own computer:

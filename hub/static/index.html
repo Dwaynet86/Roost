@@ -51,6 +51,9 @@
              line-height:20px; background:var(--accent); color:#fff; font-weight:700; border:0; padding:0; cursor:pointer; }
   .problem { display:block; color:var(--bad); font-size:12px; white-space:normal; max-width:200px; }
   .pill.updating { background:var(--warn); }
+  .found { color:var(--muted); font-size:12px; }
+  td:nth-child(5) { white-space:normal; min-width:220px; }
+  .chip { margin-bottom:2px; white-space:nowrap; }
   .empty { padding:24px; text-align:center; color:var(--muted); }
   .foot { display:flex; justify-content:space-between; align-items:center; margin-top:12px; color:var(--muted); }
   dialog { border:0; border-radius:10px; padding:20px; width:320px; box-shadow:0 10px 40px #0004; }
@@ -111,7 +114,15 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const UNITS = { temp_c: v => v + ' °C', humidity: v => v + ' %RH' };
+const UNITS = {
+  temp_c: v => v + ' °C', humidity: v => v + ' %RH', pressure_hpa: v => v + ' hPa', gas_kohm: v => v + ' kΩ gas',
+  lux: v => v + ' lx', voltage_v: v => v + ' V', current_ma: v => v + ' mA', power_mw: v => v + ' mW',
+  accel_x: v => 'X ' + v + ' m/s²', accel_y: v => 'Y ' + v + ' m/s²', accel_z: v => 'Z ' + v + ' m/s²',
+};
+function format(key, value) {
+  const unit = UNITS[key.replace(/_\d+$/, '')];   // temp_c_2 is shown like temp_c
+  return unit ? unit(value) : `${key}: ${value}`;
+}
 let nodes = [], filter = 'all', sortKey = 'name', sortDir = 1, page = 0, editing = null;
 const rowCache = new Map();
 
@@ -159,7 +170,7 @@ function makeRow(id) {
 function fillRow(row, n) {
   const c = row.cells;
   const readings = Object.entries(n.readings || {}).map(([k, v]) =>
-    el('span', { className: 'chip', title: k, textContent: UNITS[k] ? UNITS[k](v) : `${k}: ${v}` }));
+    el('span', { className: 'chip', title: k, textContent: format(k, v) }));
   c[0].textContent = n.name || '—';
   c[1].textContent = n.id;
   c[2].textContent = n.host || '—';
@@ -175,7 +186,9 @@ function fillRow(row, n) {
     }
     if (n.update_error) c[3].append(el('span', { className: 'problem', textContent: n.update_error }));
   }
-  c[4].replaceChildren(...(readings.length ? readings : ['—']));
+  const found = (n.sensors || []).join(', ');
+  c[4].replaceChildren(...(readings.length ? readings : [n.sensors ? 'No sensor' : '—']));
+  if (found) c[4].append(el('div', { className: 'found', textContent: found }));
   c[5].textContent = duration(n.age_s);
   c[6].replaceChildren(...signal(n.rssi));
   c[7].textContent = duration(n.uptime_s);
