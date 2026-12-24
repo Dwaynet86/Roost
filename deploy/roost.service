@@ -1,0 +1,16 @@
+# systemd service for the Roost hub. Edit User and the paths if yours differ.
+[Unit]
+Description=Roost hub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=dietpi
+WorkingDirectory=/home/dietpi/Roost
+ExecStart=/home/dietpi/Roost/.venv/bin/python hub/roost_hub.py
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

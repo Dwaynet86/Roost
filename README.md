@@ -20,6 +20,18 @@ python tools/fake_node.py --id FAKE01   # second terminal, same venv
 
 Click **Adopt**, and fake readings start arriving.
 
+## Run at boot (systemd)
+Edit the user and paths in `deploy/roost.service` if needed, then:
+
+```sh
+sudo cp deploy/roost.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now roost
+journalctl -u roost -f      # logs; Ctrl+C to leave
+```
+
+After `git pull`: `sudo systemctl restart roost`.
+
 ## Firmware updates
 The hub checks this repo's latest GitHub release every 15 minutes and marks any node whose
 version differs with an arrow. Click it to install the release over Wi-Fi (signed releases only;
