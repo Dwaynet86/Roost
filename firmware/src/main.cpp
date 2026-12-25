@@ -23,6 +23,8 @@ constexpr int BUTTON = 0;                  // BOOT button
 constexpr uint32_t RESET_HOLD_MS = 5000;
 constexpr uint32_t SILENCE_MS = 15000;
 constexpr size_t MAX_LINE = 1024;
+// Lower power means smaller current spikes (fewer brownouts) and less range.
+constexpr wifi_power_t TX_POWER = WIFI_POWER_8_5dBm;
 
 Preferences prefs;
 WiFiManager wm;
@@ -359,6 +361,7 @@ void checkButton() {
 }
 
 void setup() {
+  setCpuFrequencyMhz(80);                  // draws less, plenty for this job
   Serial.begin(115200);
   pinMode(BUTTON, INPUT_PULLUP);
   Wire.begin();                            // SDA 21, SCL 22
@@ -369,7 +372,10 @@ void setup() {
   nodeName = prefs.getString("name", "");
   intervalS = prefs.getUInt("interval", 10);
 
+  Serial.println("starting radio");
   WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(TX_POWER);               // only works once the radio has started
+  Serial.println("radio started, connecting");
   uint8_t mac[6];
   WiFi.macAddress(mac);
   char id[7];
@@ -380,7 +386,9 @@ void setup() {
 
   // Uses saved Wi-Fi, or opens a setup access point if that fails.
   wm.setConfigPortalTimeout(180);
+  wm.setAPCallback([](WiFiManager *) { WiFi.setTxPower(TX_POWER); });
   if (!wm.autoConnect(hostname.c_str(), PORTAL_PASSWORD)) ESP.restart();
+  WiFi.setTxPower(TX_POWER);               // in case connecting reset it
   WiFi.setSleep(false);                    // more reliable discovery
 
   server.begin();
