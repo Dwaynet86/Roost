@@ -7,13 +7,15 @@ Wire to **3V3, GND, SDA = GPIO 21, SCL = GPIO 22**. Power off while wiring. Dete
 
 | Sensor | Address |
 |---|---|
-| BME280, BME680 | 0x76, 0x77 |
+| BME280, BME680, BMP280 | 0x76, 0x77 |
 | BH1750 | 0x23, 0x5C |
 | ADXL345 | 0x53, 0x1D |
 | LIS3DH | 0x18, 0x19 |
 | INA219, INA260 | 0x40–0x4F |
 
 Up to 8 at once, each on its own address.
+
+Not showing up? Open the serial monitor at 115200 baud, press **EN**, and read the `I2C:` lines.
 
 ## One-time setup: signing key
 Nodes only install updates signed with your key. On your own computer:

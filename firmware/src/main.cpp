@@ -364,6 +364,7 @@ void setup() {
   setCpuFrequencyMhz(80);                  // draws less, plenty for this job
   Serial.begin(115200);
   pinMode(BUTTON, INPUT_PULLUP);
+  logBusLines();
   Wire.begin();                            // SDA 21, SCL 22
   Wire.setTimeOut(50);
 

@@ -3,6 +3,7 @@
 #include <Adafruit_ADXL345_U.h>
 #include <Adafruit_BME280.h>
 #include <Adafruit_BME680.h>
+#include <Adafruit_BMP280.h>
 #include <Adafruit_INA219.h>
 #include <Adafruit_INA260.h>
 #include <Adafruit_LIS3DH.h>
@@ -53,12 +54,52 @@ inline bool startSensor(Sensor &s) {
     case Kind::LIS3DH: return driverFor<Adafruit_LIS3DH>(s, &Wire)->begin(s.addr);
     case Kind::INA219: return driverFor<Adafruit_INA219>(s, s.addr)->begin(&Wire);
     case Kind::INA260: return driverFor<Adafruit_INA260>(s)->begin(s.addr, &Wire);
+    case Kind::BMP280:
+      return driverFor<Adafruit_BMP280>(s, &Wire)->begin(s.addr, readRegister(s.addr, 0xD0, 1));
     default: return false;
   }
 }
 
+// Call before Wire.begin(). A powered module pulls both lines high against our weak pull-down.
+inline void logBusLines() {
+  pinMode(SDA, INPUT_PULLDOWN);
+  pinMode(SCL, INPUT_PULLDOWN);
+  delay(5);
+  Serial.printf("I2C: SDA (GPIO %d) is %s, SCL (GPIO %d) is %s\n", SDA, digitalRead(SDA) ? "high" : "LOW",
+                SCL, digitalRead(SCL) ? "high" : "LOW");
+  Serial.println("I2C: LOW with a sensor attached means check its power, wiring and solder joints");
+}
+
+// Reports every device that answers, supported or not, whenever that changes.
+inline void logBus() {
+  static bool present[128];
+  static uint32_t lastEmpty = 0;
+  static bool first = true;
+  int count = 0;
+  for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
+    bool there = answers(addr);
+    count += there;
+    if (there == present[addr]) continue;
+    present[addr] = there;
+    if (!there) {
+      Serial.printf("I2C: 0x%02X stopped answering\n", addr);
+      continue;
+    }
+    Kind kind = identify(addr, readRegister);
+    Serial.printf("I2C: device at 0x%02X, %s", addr, kind == Kind::None ? "NOT RECOGNISED" : kindName(kind));
+    if (addr == 0x76 || addr == 0x77) Serial.printf(" (chip ID 0x%02X)", readRegister(addr, 0xD0, 1));
+    Serial.println();
+  }
+  if (!count && (first || millis() - lastEmpty >= 30000)) {
+    Serial.println("I2C: no devices answered");
+    lastEmpty = millis();
+  }
+  first = false;
+}
+
 // Returns true if a sensor appeared or disappeared.
 inline bool scanSensors() {
+  logBus();
   bool changed = false;
   size_t count = 0;
   for (const Sensor &s : sensors) count += s.present;
@@ -79,7 +120,10 @@ inline bool scanSensors() {
       // allocated: these libraries don't all clean up safely.
       if (kind != s.kind) s.driver = nullptr;
       s.kind = kind;
-      if (!startSensor(s)) continue;
+      if (!startSensor(s)) {
+        Serial.printf("I2C: %s at 0x%02X failed to start\n", kindName(kind), s.addr);
+        continue;
+      }
       Serial.printf("found %s at 0x%02X\n", kindName(kind), s.addr);
       s.present = true;
       count++;
@@ -125,6 +169,12 @@ inline void readSensors(JsonObject readings, JsonArray found) {
         add(readings, "humidity", d->humidity);
         add(readings, "pressure_hpa", d->pressure / 100.0f);
         add(readings, "gas_kohm", d->gas_resistance / 1000.0f);
+        break;
+      }
+      case Kind::BMP280: {
+        auto *d = static_cast<Adafruit_BMP280 *>(s.driver);
+        add(readings, "temp_c", d->readTemperature());
+        add(readings, "pressure_hpa", d->readPressure() / 100.0f);
         break;
       }
       case Kind::BH1750: {

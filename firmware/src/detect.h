@@ -2,10 +2,10 @@
 #pragma once
 #include <stdint.h>
 
-enum class Kind { None, BME280, BME680, BH1750, ADXL345, LIS3DH, INA219, INA260 };
+enum class Kind { None, BME280, BME680, BH1750, ADXL345, LIS3DH, INA219, INA260, BMP280 };
 
 inline const char *kindName(Kind k) {
-  static const char *names[] = {"", "BME280", "BME680", "BH1750", "ADXL345", "LIS3DH", "INA219", "INA260"};
+  static const char *names[] = {"", "BME280", "BME680", "BH1750", "ADXL345", "LIS3DH", "INA219", "INA260", "BMP280"};
   return names[(int)k];
 }
 
@@ -17,6 +17,7 @@ template <typename Read>
 Kind identify(uint8_t addr, Read read) {
   if (addr == 0x76 || addr == 0x77) {
     int id = read(addr, 0xD0, 1);
+    if (id >= 0x56 && id <= 0x58) return Kind::BMP280;      // no humidity
     return id == 0x60 ? Kind::BME280 : id == 0x61 ? Kind::BME680 : Kind::None;
   }
   if (addr == 0x23 || addr == 0x5C) return Kind::BH1750;   // has no ID register
