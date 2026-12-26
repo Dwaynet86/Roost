@@ -32,6 +32,10 @@ journalctl -u roost -f      # logs; Ctrl+C to leave
 
 After `git pull`: `sudo systemctl restart roost`.
 
+## Settings
+The **Settings** page picks display units. **Edit** on a node sets its location and calibration
+offsets. The hub applies these, so nodes keep sending metric values and need no update.
+
 ## Firmware updates
 The hub checks this repo's latest GitHub release every 15 minutes and marks any node whose
 version differs with an arrow. Click it to install the release over Wi-Fi (signed releases only;

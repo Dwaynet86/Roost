@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -11,6 +12,7 @@ import time
 import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated, Literal
 
 import uvicorn
 from cryptography.hazmat.primitives import serialization
@@ -29,6 +31,7 @@ APP_ASSET = "roost-node-firmware.bin"
 MAX_FIRMWARE = 0x1E0000     # one app slot
 STATIC = Path(__file__).parent / "static"
 DB = Path(os.environ.get("ROOST_DB", Path(__file__).parent / "roost_nodes.json"))
+SETTINGS = DB.with_name("roost_settings.json")
 VALID_ID = re.compile(r"^[A-Za-z0-9-]{1,32}$")
 REPO = os.environ.get("ROOST_REPO", "Dwaynet86/Roost")
 RELEASE_CHECK_S = 900       # unauthenticated GitHub allows 60 requests per hour
@@ -288,6 +291,42 @@ app = FastAPI(lifespan=lifespan)
 class Settings(BaseModel):
     name: str = Field(min_length=1, max_length=40)
     interval_s: int = Field(ge=1, le=3600)
+    # Kept by the hub only; None leaves the saved value alone.
+    location: str | None = Field(None, max_length=40)
+    offsets: dict[Annotated[str, Field(pattern=r"^[a-z0-9_]{1,24}$")],
+                  Annotated[float, Field(ge=-100000, le=100000, allow_inf_nan=False)]] | None = Field(
+        None, max_length=32)
+
+
+class Units(BaseModel):
+    temperature: Literal["C", "F"] = "C"
+    pressure: Literal["hPa", "inHg"] = "hPa"
+    acceleration: Literal["m/s2", "g"] = "m/s2"
+
+
+def calibrate(readings, offsets):
+    """Add per-reading offsets (metric units) to numeric readings."""
+    out = {}
+    for key, value in readings.items():
+        number = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        out[key] = round(value + offsets[key], 2) if number and key in offsets else value
+    return out
+
+
+@app.get("/api/settings")
+def get_settings():
+    try:
+        return Units(**json.loads(SETTINGS.read_text()))
+    except (OSError, ValueError, TypeError):
+        return Units()
+
+
+@app.put("/api/settings")
+def put_settings(units: Units):
+    tmp = SETTINGS.with_suffix(".tmp")
+    tmp.write_text(units.model_dump_json(indent=2))
+    tmp.replace(SETTINGS)
+    return units
 
 
 @app.get("/")
@@ -306,7 +345,10 @@ def nodes():
                 finish_update(state, "update timed out")
             fw = state.get("fw")
             update = dict(latest) if fw and latest and fw != latest["version"] else None
-            out.append({**state, "update": update, "id": node_id, "name": rec["name"],
+            offsets = rec.get("offsets", {})
+            out.append({**state, "readings": calibrate(state.get("readings", {}), offsets),
+                        "location": rec.get("location", ""), "offsets": offsets,
+                        "update": update, "id": node_id, "name": rec["name"],
                         "interval_s": rec["interval_s"], "adopted": True, "host": rec["host"],
                         "status": "updating" if "updating" in state else state.get("status", "offline"),
                         "age_s": age})
@@ -332,10 +374,13 @@ async def put_node(node_id: str, settings: Settings):
         rec = records[node_id] = {"key": None, "adopted": False,
                                   "host": advert["host"], "port": advert["port"]}
         live[node_id] = {"status": "adopting"}
-    rec.update(settings.model_dump())
+    changes = settings.model_dump(exclude_none=True)
+    if "offsets" in changes:
+        changes["offsets"] = {k: v for k, v in changes["offsets"].items() if v}
+    rec.update(changes)
     save()
     if link := links.get(node_id):
-        await link.send("config", **settings.model_dump())
+        await link.send("config", name=rec["name"], interval_s=rec["interval_s"])
     start(node_id)
     return {"ok": True}
 

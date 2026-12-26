@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 # holds node keys
 roost_nodes.json
+roost_settings.json
 fake_*.json
 # Wi-Fi credentials
 secrets.h

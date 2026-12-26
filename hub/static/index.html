@@ -14,7 +14,13 @@
   header b span { color:var(--accent); }
   .layout { display:flex; min-height:calc(100vh - 55px); }
   nav { width:180px; flex:none; background:var(--brand); border-top:1px solid #ffffff30; }
-  nav div { background:var(--accent); color:#fff; padding:12px 20px; font-weight:600; }
+  nav button { display:block; width:100%; border:0; background:none; color:#fff; padding:12px 20px; font:600 14px system-ui, sans-serif; text-align:left; cursor:pointer; }
+  nav button.on { background:var(--accent); }
+  .settings { max-width:420px; }
+  .settings label, dialog label.row { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px; }
+  dialog select { font:inherit; }
+  dialog label.row input { width:110px; margin:0; }
+  dialog h4 { margin:4px 0 8px; }
   main { flex:1; min-width:0; padding:20px; }
   .tiles { display:flex; flex-wrap:wrap; gap:12px; margin-bottom:16px; }
   .tile { flex:1 1 130px; max-width:180px; background:var(--card); border:1px solid var(--line); border-radius:8px;
@@ -52,23 +58,32 @@
   .problem { display:block; color:var(--bad); font-size:12px; white-space:normal; max-width:200px; }
   .pill.updating { background:var(--warn); }
   .found { color:var(--muted); font-size:12px; }
-  td:nth-child(5) { white-space:normal; min-width:220px; }
+  td:nth-child(6) { white-space:normal; min-width:220px; }
   .chip { margin-bottom:2px; white-space:nowrap; }
   .empty { padding:24px; text-align:center; color:var(--muted); }
   .foot { display:flex; justify-content:space-between; align-items:center; margin-top:12px; color:var(--muted); }
-  dialog { border:0; border-radius:10px; padding:20px; width:320px; box-shadow:0 10px 40px #0004; }
+  dialog { border:0; border-radius:10px; padding:20px; width:340px; max-height:90vh; box-shadow:0 10px 40px #0004; }
   dialog::backdrop { background:#0006; }
   dialog label { display:block; margin-bottom:12px; }
   dialog input { display:block; width:100%; margin-top:4px; }
   dialog .actions { display:flex; gap:8px; justify-content:flex-end; }
   #error { color:var(--bad); }
-  @media (max-width:700px) { nav { display:none; } main { padding:12px; } }
+  @media (max-width:700px) { .layout { display:block; } nav { width:auto; display:flex; } nav button { width:auto; } main { padding:12px; } }
 </style>
 
 <header><b>Ro<span>ost</span></b><span id="conn">Connecting…</span></header>
 <div class="layout">
-  <nav><div>Nodes</div></nav>
-  <main>
+  <nav id="nav"><button class="on" data-v="nodes">Nodes</button><button data-v="settings">Settings</button></nav>
+  <main id="settingsView" hidden>
+    <form class="panel settings" id="settingsForm">
+      <h3>Display units</h3>
+      <label>Temperature <select id="uTemp"><option value="C">°C</option><option value="F">°F</option></select></label>
+      <label>Pressure <select id="uPressure"><option value="hPa">hPa</option><option value="inHg">inHg</option></select></label>
+      <label>Acceleration <select id="uAccel"><option value="m/s2">m/s²</option><option value="g">g</option></select></label>
+      <button class="btn primary">Save</button> <span id="saved" role="status"></span>
+    </form>
+  </main>
+  <main id="nodesView">
     <div class="tiles" id="tiles">
       <button class="tile on" data-f="all"><b>0</b>Total<br>Nodes</button>
       <button class="tile" data-f="online"><b>0</b>Online<br>Nodes</button>
@@ -83,7 +98,7 @@
       <div class="scroll">
         <table>
           <thead><tr>
-            <th data-k="name">Name</th><th data-k="id">ID</th><th data-k="host">IP Address</th>
+            <th data-k="name">Name</th><th data-k="location">Location</th><th data-k="id">ID</th><th data-k="host">IP Address</th>
             <th data-k="fw">Firmware</th><th class="nosort">Reading(s)</th><th data-k="age_s">Age</th>
             <th data-k="rssi">Signal</th><th data-k="uptime_s">Uptime</th><th data-k="status">Status</th><th class="nosort"></th>
           </tr></thead>
@@ -102,7 +117,9 @@
   <form id="form">
     <h3 id="dlgTitle"></h3>
     <label>Name <input id="name" maxlength="40" required></label>
+    <label>Location <input id="location" maxlength="40"></label>
     <label>Interval (seconds) <input id="interval" type="number" min="1" max="3600" required></label>
+    <div id="offsetBox"><h4>Calibration offsets</h4><div id="offsets"></div></div>
     <p id="error"></p>
     <div class="actions">
       <button type="button" class="btn danger" id="forget">Forget</button>
@@ -114,14 +131,30 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const UNITS = {
-  temp_c: v => v + ' °C', humidity: v => v + ' %RH', pressure_hpa: v => v + ' hPa', gas_kohm: v => v + ' kΩ gas',
-  lux: v => v + ' lx', voltage_v: v => v + ' V', current_ma: v => v + ' mA', power_mw: v => v + ' mW',
-  accel_x: v => 'X ' + v + ' m/s²', accel_y: v => 'Y ' + v + ' m/s²', accel_z: v => 'Z ' + v + ' m/s²',
-};
+let units = { temperature: 'C', pressure: 'hPa', acceleration: 'm/s2' };
+
+// How to show a reading: label, and value = metric * scale + shift.
+function unitFor(key) {
+  const k = key.replace(/_\d+$/, '');          // temp_c_2 is shown like temp_c
+  const u = (label, scale = 1, shift = 0, digits = 2) => ({ label, scale, shift, digits });
+  if (k === 'temp_c') return units.temperature === 'F' ? u('°F', 1.8, 32, 1) : u('°C');
+  if (k === 'pressure_hpa') return units.pressure === 'inHg' ? u('inHg', 0.0295299831) : u('hPa');
+  if (k.startsWith('accel_')) return units.acceleration === 'g' ? u('g', 1 / 9.80665) : u('m/s²');
+  return u({ humidity: '%RH', gas_kohm: 'kΩ gas', lux: 'lx', voltage_v: 'V', current_ma: 'mA', power_mw: 'mW' }[k] || '');
+}
+const round = (v, digits) => Number(v.toFixed(digits));
 function format(key, value) {
-  const unit = UNITS[key.replace(/_\d+$/, '')];   // temp_c_2 is shown like temp_c
-  return unit ? unit(value) : `${key}: ${value}`;
+  const { label, scale, shift, digits } = unitFor(key);
+  if (!label || typeof value !== 'number') return `${key}: ${value}`;
+  const axis = key.startsWith('accel_') ? key[6].toUpperCase() + ' ' : '';
+  return `${axis}${round(value * scale + shift, digits)} ${label}`;
+}
+const NAMES = { temp_c: 'Temperature', humidity: 'Humidity', pressure_hpa: 'Pressure', gas_kohm: 'Gas', lux: 'Light',
+                voltage_v: 'Voltage', current_ma: 'Current', power_mw: 'Power',
+                accel_x: 'Accel X', accel_y: 'Accel Y', accel_z: 'Accel Z' };
+function readingName(key) {
+  const [, base, n] = key.match(/^(.*?)(?:_(\d+))?$/);
+  return (NAMES[base] || base) + (n ? ' ' + n : '');
 }
 let nodes = [], filter = 'all', sortKey = 'name', sortDir = 1, page = 0, editing = null;
 const rowCache = new Map();
@@ -161,9 +194,9 @@ function signal(rssi) {
 }
 
 function makeRow(id) {
-  const tr = el('tr'), cells = Array.from({ length: 10 }, () => el('td'));
+  const tr = el('tr'), cells = Array.from({ length: 11 }, () => el('td'));
   const button = el('button', { className: 'btn', onclick: () => openDialog(id) });
-  cells[9].append(button);
+  cells[10].append(button);
   tr.append(...cells);
   return { tr, cells, button };
 }
@@ -172,27 +205,28 @@ function fillRow(row, n) {
   const readings = Object.entries(n.readings || {}).map(([k, v]) =>
     el('span', { className: 'chip', title: k, textContent: format(k, v) }));
   c[0].textContent = n.name || '—';
-  c[1].textContent = n.id;
-  c[2].textContent = n.host || '—';
+  c[1].textContent = n.location || '—';
+  c[2].textContent = n.id;
+  c[3].textContent = n.host || '—';
   // Only rebuild when something changes, so a click isn't lost.
   const version = JSON.stringify([n.fw, n.update, n.status, n.update_error]);
-  if (c[3].dataset.v !== version) {
-    c[3].dataset.v = version;
-    c[3].replaceChildren(n.fw || '—');
+  if (c[4].dataset.v !== version) {
+    c[4].dataset.v = version;
+    c[4].replaceChildren(n.fw || '—');
     if (n.update && n.status === 'online') {
       const tip = `Install ${n.update.version} (device has ${n.fw})`;
-      c[3].append(el('button', { className: 'upgrade', textContent: '↑', title: tip, ariaLabel: tip,
+      c[4].append(el('button', { className: 'upgrade', textContent: '↑', title: tip, ariaLabel: tip,
                                  onclick: () => startUpdate(n.id, n.update.version, n.fw) }));
     }
-    if (n.update_error) c[3].append(el('span', { className: 'problem', textContent: n.update_error }));
+    if (n.update_error) c[4].append(el('span', { className: 'problem', textContent: n.update_error }));
   }
   const found = (n.sensors || []).join(', ');
-  c[4].replaceChildren(...(readings.length ? readings : [n.sensors ? 'No sensor' : '—']));
-  if (found) c[4].append(el('div', { className: 'found', textContent: found }));
-  c[5].textContent = duration(n.age_s);
-  c[6].replaceChildren(...signal(n.rssi));
-  c[7].textContent = duration(n.uptime_s);
-  c[8].replaceChildren(el('span', { className: 'pill ' + n.status, textContent: n.status }));
+  c[5].replaceChildren(...(readings.length ? readings : [n.sensors ? 'No sensor' : '—']));
+  if (found) c[5].append(el('div', { className: 'found', textContent: found }));
+  c[6].textContent = duration(n.age_s);
+  c[7].replaceChildren(...signal(n.rssi));
+  c[8].textContent = duration(n.uptime_s);
+  c[9].replaceChildren(el('span', { className: 'pill ' + n.status, textContent: n.status }));
   row.button.textContent = needsAdopt(n) ? 'Adopt' : 'Edit';
   row.button.className = 'btn' + (needsAdopt(n) ? ' primary' : '');
   row.button.hidden = !n.adopted && n.status !== 'new';
@@ -206,7 +240,7 @@ function render() {
   }
   const q = $('search').value.trim().toLowerCase();
   const list = nodes.filter(matches[filter])
-    .filter(n => [n.name, n.id, n.host, n.status].join(' ').toLowerCase().includes(q))
+    .filter(n => [n.name, n.location, n.id, n.host, n.status].join(' ').toLowerCase().includes(q))
     .sort((a, b) => {
       const x = a[sortKey], y = b[sortKey];
       if (x == null || y == null) return (x == null) - (y == null);
@@ -251,17 +285,61 @@ function openDialog(id) {
   $('dlgTitle').textContent = (needsAdopt(n) ? 'Adopt ' : 'Edit ') + id;
   $('name').value = n.name || '';
   $('interval').value = n.interval_s || 10;
+  $('location').value = n.location || '';
+  const keys = [...new Set([...Object.keys(n.readings || {}), ...Object.keys(n.offsets || {})])];
+  $('offsets').replaceChildren(...keys.map(key => {
+    const { label, scale, digits } = unitFor(key);
+    const metric = (n.offsets || {})[key] || 0;
+    const input = el('input', { type: 'number', step: 'any', value: round(metric * scale, digits + 2) });
+    input.dataset.key = key;
+    input.dataset.metric = metric;
+    input.dataset.shown = input.value;
+    input.dataset.scale = scale;
+    return el('label', { className: 'row' }, `${readingName(key)}${label ? ` (${label})` : ''}`, input);
+  }));
+  $('offsetBox').hidden = !keys.length;
   $('submit').textContent = needsAdopt(n) ? 'Adopt' : 'Save';
   $('forget').hidden = !n.adopted;
   $('error').textContent = '';
   $('dlg').showModal();
 }
+// Untouched boxes keep the exact saved value, so switching units never drifts.
+function readOffsets() {
+  return Object.fromEntries([...$('offsets').querySelectorAll('input')].map(i =>
+    [i.dataset.key, i.value === i.dataset.shown ? Number(i.dataset.metric) : Number(i.value) / Number(i.dataset.scale)]));
+}
+function showUnits() {
+  $('uTemp').value = units.temperature;
+  $('uPressure').value = units.pressure;
+  $('uAccel').value = units.acceleration;
+  $('saved').textContent = '';
+}
+$('nav').onclick = e => {
+  const view = e.target.dataset.v;
+  if (!view) return;
+  for (const b of $('nav').children) b.classList.toggle('on', b === e.target);
+  $('nodesView').hidden = view !== 'nodes';
+  $('settingsView').hidden = view !== 'settings';
+  if (view === 'settings') showUnits();    // already current: refresh() keeps it so
+};
+$('settingsForm').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    units = await call('/api/settings', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ temperature: $('uTemp').value, pressure: $('uPressure').value, acceleration: $('uAccel').value }),
+    });
+    $('saved').textContent = 'Saved';
+    render();
+  } catch (err) { $('saved').textContent = err.message; }
+};
 $('form').onsubmit = async e => {
   e.preventDefault();
   try {
     await call('/api/nodes/' + editing, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: $('name').value.trim(), interval_s: Number($('interval').value) }),
+      body: JSON.stringify({ name: $('name').value.trim(), interval_s: Number($('interval').value),
+                             location: $('location').value.trim(), offsets: readOffsets() }),
     });
     $('dlg').close();
   } catch (err) { $('error').textContent = err.message; }
@@ -296,7 +374,7 @@ $('next').onclick = () => { page++; render(); };
 
 async function refresh() {
   try {
-    nodes = await call('/api/nodes');
+    [nodes, units] = await Promise.all([call('/api/nodes'), call('/api/settings')]);
     $('conn').textContent = '● Live';
     render();
   } catch (err) { $('conn').textContent = 'Hub unreachable'; }
