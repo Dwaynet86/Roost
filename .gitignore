@@ -5,6 +5,7 @@ __pycache__/
 roost_nodes.json
 roost_settings.json
 roost_wifi.json
+roost_bacnet.json
 fake_*.json
 # Wi-Fi credentials
 secrets.h

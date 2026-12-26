@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -23,6 +24,7 @@ from pydantic import BaseModel, Field
 from zeroconf import IPVersion, ServiceStateChange
 from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo, AsyncZeroconf
 
+import bacnet
 import provision
 
 SERVICE = "_roost._tcp.local."
@@ -47,6 +49,7 @@ tasks: dict[str, asyncio.Task] = {}
 links: dict[str, "Link"] = {}      # authenticated connections
 firmware: dict[str, tuple] = {}    # version -> (image, signature)
 web_port = int(os.environ.get("ROOST_PORT", 8000))
+bac = bacnet.Server(bacnet.Config(DB.with_name("roost_bacnet.json")))
 
 
 def fetch_latest():
@@ -281,9 +284,12 @@ async def lifespan(app):
     browser = AsyncServiceBrowser(azc.zeroconf, SERVICE, handlers=[on_change])
     releases = asyncio.create_task(watch_releases())
     bluetooth = asyncio.create_task(provision.watch())
+    bacnet_task = asyncio.create_task(bac.run(nodes))
     yield
     releases.cancel()
     bluetooth.cancel()
+    bacnet_task.cancel()
+    await asyncio.gather(bacnet_task, return_exceptions=True)
     for node_id in list(tasks):
         stop(node_id)
     await browser.async_cancel()
@@ -410,6 +416,7 @@ async def delete_node(node_id: str, force: bool = False):
         raise HTTPException(409, "node is offline")
     stop(node_id)
     del records[node_id]
+    bac.config.forget_node(node_id)
     live.pop(node_id, None)
     save()
     return {"ok": True}
@@ -460,6 +467,56 @@ async def setup_node(node_id: str, wifi: Wifi):
 @app.delete("/api/setup")
 def forget_wifi():
     WIFI.unlink(missing_ok=True)
+    return {"ok": True}
+
+
+class BacnetSettings(BaseModel):
+    enabled: bool
+    device_id: int = Field(ge=0, le=4194302)
+    address: str = Field("", max_length=18)        # "" = detect
+
+
+class BacnetPoint(BaseModel):
+    key: str = Field(max_length=64)
+    enabled: bool
+    name: str = Field("", max_length=64)
+    instance: int | None = Field(None, ge=0, le=4194302)
+    units: str | None = Field(None, max_length=40)
+    cov: float | None = Field(None, ge=0, le=100000, allow_inf_nan=False)
+
+
+@app.get("/api/bacnet")
+async def bacnet_info():
+    data = bac.config.data
+    return {"config": {k: data[k] for k in ("enabled", "device_id", "address")},
+            "status": bac.status, "points": bac.config.points(nodes())}
+
+
+@app.put("/api/bacnet")
+async def put_bacnet(settings: BacnetSettings):
+    address = settings.address.strip()
+    if address:
+        try:
+            if "/" not in address:
+                raise ValueError
+            ipaddress.IPv4Interface(address)
+        except ValueError:
+            raise HTTPException(422, "enter the address like 192.168.1.20/24, or leave it blank")
+    bac.config.data.update(enabled=settings.enabled, device_id=settings.device_id, address=address)
+    bac.config.save()
+    return {"ok": True}
+
+
+@app.put("/api/bacnet/point")
+async def put_bacnet_point(change: BacnetPoint):
+    point = next((p for p in bac.config.points(nodes()) if p["key"] == change.key), None)
+    if not point:
+        raise HTTPException(404, "unknown point")
+    try:
+        bac.config.set_point(point, change.enabled, change.name.strip(), change.instance,
+                             change.units, change.cov)
+    except ValueError as error:
+        raise HTTPException(409, str(error))
     return {"ok": True}
 
 

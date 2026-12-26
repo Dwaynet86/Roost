@@ -16,7 +16,10 @@
   nav { width:180px; flex:none; background:var(--brand); border-top:1px solid #ffffff30; }
   nav button { display:block; width:100%; border:0; background:none; color:#fff; padding:12px 20px; font:600 14px system-ui, sans-serif; text-align:left; cursor:pointer; }
   nav button.on { background:var(--accent); }
-  .settings { max-width:420px; }
+  .settings { max-width:420px; margin-bottom:16px; }
+  #points input[type=text] { width:200px; }
+  #points input[type=number] { width:90px; }
+  #points tr.off td:not(:first-child) { color:var(--muted); }
   .settings label, dialog label.row { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px; }
   dialog select { font:inherit; }
   dialog label.check { display:flex; gap:8px; align-items:center; }
@@ -75,7 +78,7 @@
 
 <header><b>Ro<span>ost</span></b><span id="conn">Connecting…</span></header>
 <div class="layout">
-  <nav id="nav"><button class="on" data-v="nodes">Nodes</button><button data-v="settings">Settings</button></nav>
+  <nav id="nav"><button class="on" data-v="nodes">Nodes</button><button data-v="bacnet" id="bacNav" hidden>BACnet</button><button data-v="settings">Settings</button></nav>
   <main id="settingsView" hidden>
     <form class="panel settings" id="settingsForm">
       <h3>Display units</h3>
@@ -88,6 +91,27 @@
       <p id="wifiSaved"></p>
       <button type="button" class="btn danger" id="forgetWifi">Forget saved Wi-Fi</button>
     </form>
+    <form class="panel settings" id="bacForm">
+      <h3>BACnet/IP</h3>
+      <label>Enable BACnet <input id="bacOn" type="checkbox"></label>
+      <label>Device instance <input id="bacId" type="number" min="0" max="4194302" required></label>
+      <label>IP address/prefix <input id="bacAddr" maxlength="18" placeholder="automatic"></label>
+      <button class="btn primary">Save</button> <span id="bacSaved" role="status"></span>
+      <p id="bacState"></p>
+    </form>
+  </main>
+  <main id="bacnetView" hidden>
+    <div class="panel">
+      <p id="bacStatus"></p>
+      <p id="bacError" class="problem" style="max-width:none"></p>
+      <div class="scroll"><table>
+        <thead><tr><th class="nosort">Publish</th><th class="nosort">Node</th><th class="nosort">Reading</th>
+          <th class="nosort">Value</th><th class="nosort">Object name</th><th class="nosort">Instance</th>
+          <th class="nosort">Units</th><th class="nosort">COV increment</th></tr></thead>
+        <tbody id="points"></tbody>
+      </table></div>
+      <div class="empty" id="noPoints">Adopt a node to get points.</div>
+    </div>
   </main>
   <main id="nodesView">
     <div class="tiles" id="tiles">
@@ -387,6 +411,99 @@ $('forgetWifi').onclick = async () => {
   try { await call('/api/setup', { method: 'DELETE' }); await loadSetup(); }
   catch (err) { $('btState').textContent = err.message; }
 };
+const UNIT_NAMES = {
+  degreesCelsius: '°C', degreesFahrenheit: '°F', percentRelativeHumidity: '%RH', hectopascals: 'hPa', kilopascals: 'kPa',
+  inchesOfMercury: 'inHg', kilohms: 'kΩ', luxes: 'lx', volts: 'V', milliamperes: 'mA', amperes: 'A', milliwatts: 'mW',
+  watts: 'W', metersPerSecondPerSecond: 'm/s²', noUnits: 'g / none',
+};
+let bacnet = null;
+const pointRows = new Map();
+
+function makePoint(p) {
+  const r = {
+    on: el('input', { type: 'checkbox', ariaLabel: 'Publish' }),
+    value: el('td'),
+    name: el('input', { type: 'text', maxLength: 64, ariaLabel: 'Object name' }),
+    instance: el('input', { type: 'number', min: 0, max: 4194302, placeholder: 'auto', ariaLabel: 'Instance' }),
+    units: el('select', { ariaLabel: 'Units' }, ...p.unit_choices.map(u => el('option', { value: u, textContent: UNIT_NAMES[u] || u }))),
+    cov: el('input', { type: 'number', min: 0, step: 'any', ariaLabel: 'COV increment' }),
+    node: el('td'),
+  };
+  r.units.hidden = r.cov.hidden = p.kind === 'bi';
+  r.tr = el('tr', {}, el('td', {}, r.on), r.node, el('td', { textContent: p.reading }), r.value, el('td', {}, r.name),
+            el('td', {}, (p.kind === 'bi' ? 'BI ' : 'AI '), r.instance), el('td', {}, r.units), el('td', {}, r.cov));
+  r.tr.onchange = () => savePoint(p.key);
+  return r;
+}
+async function savePoint(key) {
+  const r = pointRows.get(key);
+  r.saving = true;
+  const number = input => input.value === '' ? null : Number(input.value);
+  try {
+    await call('/api/bacnet/point', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, enabled: r.on.checked, name: r.name.value.trim(), instance: number(r.instance),
+                             units: r.units.value || null,
+                             // A COV increment typed for the old units doesn't carry over to new ones.
+                             cov: r.units.value !== r.shownUnits ? null : number(r.cov) }),
+    });
+    $('bacError').textContent = '';
+  } catch (err) { $('bacError').textContent = err.message; }
+  r.saving = false;
+  r.dirty = true;                       // reload this row from the hub
+  r.tr.contains(document.activeElement) && document.activeElement.blur();
+  await refreshBacnet();
+}
+async function refreshBacnet() {
+  bacnet = await call('/api/bacnet');
+  const { config, status, points } = bacnet;
+  $('bacNav').hidden = !config.enabled;
+  const state = status.error || (status.running ? `Running at ${status.address}, device ${config.device_id}`
+                                               : config.enabled ? 'Starting…' : 'Off');
+  $('bacState').textContent = $('bacStatus').textContent = state;
+  $('noPoints').hidden = points.length > 0;
+  const keep = new Set();
+  points.forEach((p, i) => {
+    if (!pointRows.has(p.key)) pointRows.set(p.key, makePoint(p));
+    const r = pointRows.get(p.key);
+    keep.add(r.tr);
+    if ($('points').children[i] !== r.tr) $('points').insertBefore(r.tr, $('points').children[i] || null);
+    r.node.textContent = p.node;
+    r.value.textContent = p.kind === 'bi' ? (p.value ? 'Online' : 'Offline')
+      : p.value == null ? '—' : p.value + (p.ok ? '' : ' (stale)');
+    r.name.placeholder = p.default_name;
+    r.tr.className = p.enabled ? '' : 'off';
+    // Don't overwrite a row someone is editing.
+    if (r.saving || (!r.dirty && r.tr.contains(document.activeElement))) return;
+    r.dirty = false;
+    r.on.checked = p.enabled;
+    r.name.value = p.name;
+    r.instance.value = p.instance ?? '';
+    r.units.value = r.shownUnits = p.units || '';
+    r.cov.value = p.cov ?? '';
+    r.cov.placeholder = p.default_cov ?? '';
+  });
+  for (const tr of [...$('points').children]) if (!keep.has(tr)) tr.remove();
+  for (const [key, r] of pointRows) if (!keep.has(r.tr)) pointRows.delete(key);
+}
+function showBacnetSettings() {
+  if (!bacnet) return;
+  $('bacOn').checked = bacnet.config.enabled;
+  $('bacId').value = bacnet.config.device_id;
+  $('bacAddr').value = bacnet.config.address;
+  $('bacSaved').textContent = '';
+}
+$('bacForm').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await call('/api/bacnet', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: $('bacOn').checked, device_id: Number($('bacId').value), address: $('bacAddr').value.trim() }),
+    });
+    $('bacSaved').textContent = 'Saved';
+    await refreshBacnet();
+  } catch (err) { $('bacSaved').textContent = err.message; }
+};
 // Untouched boxes keep the exact saved value, so switching units never drifts.
 function readOffsets() {
   return Object.fromEntries([...$('offsets').querySelectorAll('input')].map(i =>
@@ -403,6 +520,8 @@ $('nav').onclick = e => {
   if (!view) return;
   for (const b of $('nav').children) b.classList.toggle('on', b === e.target);
   $('nodesView').hidden = view !== 'nodes';
+  $('bacnetView').hidden = view !== 'bacnet';
+  if (view === 'settings') showBacnetSettings();
   $('settingsView').hidden = view !== 'settings';
   if (view === 'settings') {
     showUnits();                           // already current: refresh() keeps it so
@@ -465,6 +584,7 @@ async function refresh() {
     $('conn').textContent = '● Live';
     render();
     watchSetup();
+    await refreshBacnet();
   } catch (err) { $('conn').textContent = 'Hub unreachable'; }
   setTimeout(refresh, 2000);
 }

@@ -3,3 +3,4 @@ uvicorn
 zeroconf
 cryptography
 bleak
+bacpypes3

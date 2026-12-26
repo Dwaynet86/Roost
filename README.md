@@ -32,6 +32,13 @@ journalctl -u roost -f      # logs; Ctrl+C to leave
 
 After `git pull`: `sudo systemctl restart roost`.
 
+## BACnet
+Turn on **Settings → BACnet/IP**, then tick points on the **BACnet** page. The hub becomes one
+read-only BACnet/IP device (UDP 47808): readings are Analog Inputs and each node's online state is a
+Binary Input. Points of an offline node report a fault. Change-of-value subscriptions work.
+Instance numbers are saved in `hub/roost_bacnet.json` and never reused; forgetting a node removes
+its points. BACnet has no authentication, so keep it on a trusted network.
+
 ## Bluetooth setup
 New nodes within Bluetooth range show up as **wifi setup**. The hub needs Bluetooth enabled and its
 user in the `bluetooth` group (`sudo usermod -aG bluetooth dietpi`). "Remember on the hub" stores the
