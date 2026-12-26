@@ -23,6 +23,8 @@ from pydantic import BaseModel, Field
 from zeroconf import IPVersion, ServiceStateChange
 from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo, AsyncZeroconf
 
+import provision
+
 SERVICE = "_roost._tcp.local."
 PING_S, TIMEOUT_S = 5, 15
 PROTO = 2
@@ -32,6 +34,7 @@ MAX_FIRMWARE = 0x1E0000     # one app slot
 STATIC = Path(__file__).parent / "static"
 DB = Path(os.environ.get("ROOST_DB", Path(__file__).parent / "roost_nodes.json"))
 SETTINGS = DB.with_name("roost_settings.json")
+WIFI = DB.with_name("roost_wifi.json")     # only written if "remember" is ticked
 VALID_ID = re.compile(r"^[A-Za-z0-9-]{1,32}$")
 REPO = os.environ.get("ROOST_REPO", "Dwaynet86/Roost")
 RELEASE_CHECK_S = 900       # unauthenticated GitHub allows 60 requests per hour
@@ -277,8 +280,10 @@ async def lifespan(app):
     azc = AsyncZeroconf(ip_version=IPVersion.V4Only)
     browser = AsyncServiceBrowser(azc.zeroconf, SERVICE, handlers=[on_change])
     releases = asyncio.create_task(watch_releases())
+    bluetooth = asyncio.create_task(provision.watch())
     yield
     releases.cancel()
+    bluetooth.cancel()
     for node_id in list(tasks):
         stop(node_id)
     await browser.async_cancel()
@@ -337,7 +342,8 @@ def index():
 @app.get("/api/nodes")
 def nodes():
     out = []
-    for node_id in sorted(records.keys() | seen.keys()):
+    waiting = provision.nearby()          # asking for Wi-Fi over Bluetooth
+    for node_id in sorted(records.keys() | seen.keys() | waiting.keys()):
         if rec := records.get(node_id):
             state = live.get(node_id, {})
             age = time.time() - state["last_data"] if "last_data" in state else None
@@ -352,6 +358,11 @@ def nodes():
                         "interval_s": rec["interval_s"], "adopted": True, "host": rec["host"],
                         "status": "updating" if "updating" in state else state.get("status", "offline"),
                         "age_s": age})
+            if node_id in waiting and out[-1]["status"] != "online":
+                out[-1]["status"] = "wifi setup"
+        elif node_id in waiting:
+            out.append({"id": node_id, "adopted": False, "status": "wifi setup",
+                        "rssi": waiting[node_id]["rssi"]})
         else:
             advert = seen[node_id]
             status = ("needs USB update" if not advert["current"]
@@ -401,6 +412,54 @@ async def delete_node(node_id: str, force: bool = False):
     del records[node_id]
     live.pop(node_id, None)
     save()
+    return {"ok": True}
+
+
+class Wifi(BaseModel):
+    ssid: str = Field(min_length=1, max_length=32)
+    password: str | None = Field(None, max_length=64)    # None: use the remembered one
+    remember: bool = False
+
+
+def saved_wifi():
+    try:
+        return json.loads(WIFI.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+@app.get("/api/setup")
+def setup_info():
+    """Never returns the password."""
+    return {"error": provision.status["error"], "saved_ssid": saved_wifi().get("ssid")}
+
+
+@app.put("/api/setup/{node_id}")
+async def setup_node(node_id: str, wifi: Wifi):
+    """Send Wi-Fi details to a node over Bluetooth."""
+    password = wifi.password
+    if password is None:
+        saved = saved_wifi()
+        if saved.get("ssid") != wifi.ssid:
+            raise HTTPException(422, "enter the password for this network")
+        password = saved["password"]
+    # The firmware limits are in bytes.
+    if len(wifi.ssid.encode()) > 32 or len(password.encode()) > 64:
+        raise HTTPException(422, "network name or password is too long")
+    try:
+        await provision.send_wifi(node_id, wifi.ssid, password)
+    except Exception as error:
+        raise HTTPException(502, f"setup failed: {error or type(error).__name__}"[:200])
+    if wifi.remember:
+        WIFI.touch(mode=0o600)
+        WIFI.chmod(0o600)
+        WIFI.write_text(json.dumps({"ssid": wifi.ssid, "password": password}))
+    return {"ok": True}
+
+
+@app.delete("/api/setup")
+def forget_wifi():
+    WIFI.unlink(missing_ok=True)
     return {"ok": True}
 
 

@@ -32,6 +32,12 @@ journalctl -u roost -f      # logs; Ctrl+C to leave
 
 After `git pull`: `sudo systemctl restart roost`.
 
+## Bluetooth setup
+New nodes within Bluetooth range show up as **wifi setup**. The hub needs Bluetooth enabled and its
+user in the `bluetooth` group (`sudo usermod -aG bluetooth dietpi`). "Remember on the hub" stores the
+Wi-Fi password in plain text in `hub/roost_wifi.json`, readable only by that user. The dashboard has
+no login, so anyone on your network can use a remembered password to set up a node.
+
 ## Settings
 The **Settings** page picks display units. **Edit** on a node sets its location and calibration
 offsets. The hub applies these, so nodes keep sending metric values and need no update.

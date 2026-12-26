@@ -1,6 +1,7 @@
 // Protocol v2 cryptography. Only needs mbedTLS, so it can be tested on a PC.
 #pragma once
 #include <mbedtls/ecdh.h>
+#include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
 #include <mbedtls/pk.h>
 #include <string.h>
@@ -55,4 +56,19 @@ inline bool roostVerify(const char *pem, const uint8_t hash[32], const uint8_t *
             mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, 32, sig, sigLen) == 0;
   mbedtls_pk_free(&pk);
   return ok;
+}
+
+// AES-256-GCM decrypt. packet = 12-byte IV, ciphertext, 16-byte tag. Returns the
+// plaintext length, or -1 if it was tampered with or doesn't fit.
+inline int roostOpen(const uint8_t key[32], const uint8_t *packet, size_t len, const char *aad,
+                     uint8_t *out, size_t max) {
+  if (len < 28 || len - 28 > max) return -1;
+  size_t n = len - 28;
+  mbedtls_gcm_context gcm;
+  mbedtls_gcm_init(&gcm);
+  bool ok = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, 256) == 0 &&
+            mbedtls_gcm_auth_decrypt(&gcm, n, packet, 12, (const uint8_t *)aad, strlen(aad),
+                                     packet + 12 + n, 16, packet + 12, out) == 0;
+  mbedtls_gcm_free(&gcm);
+  return ok ? (int)n : -1;
 }

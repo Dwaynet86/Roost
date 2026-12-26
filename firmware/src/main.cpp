@@ -10,6 +10,7 @@
 #include <mbedtls/sha256.h>
 
 #include "crypto.h"
+#include "provision.h"
 #include "sensors.h"
 #include "signing_key.h"
 
@@ -360,6 +361,23 @@ void checkButton() {
   ESP.restart();
 }
 
+// No usable Wi-Fi: accept details over Bluetooth or the phone setup page for 3 minutes,
+// then restart and try the saved network again.
+void setupMode() {
+  provision::start(nodeId);
+  uint32_t started = millis();
+  while (millis() - started < 180000) {
+    if (wm.process()) break;               // saved through the phone page
+    if (provision::loop()) {
+      delay(2000);                         // let the hub read the result
+      break;
+    }
+    checkButton();
+    delay(10);
+  }
+  ESP.restart();                           // also shuts Bluetooth down cleanly
+}
+
 void setup() {
   setCpuFrequencyMhz(80);                  // draws less, plenty for this job
   Serial.begin(115200);
@@ -386,9 +404,9 @@ void setup() {
   WiFi.setHostname(hostname.c_str());
 
   // Uses saved Wi-Fi, or opens a setup access point if that fails.
-  wm.setConfigPortalTimeout(180);
+  wm.setConfigPortalBlocking(false);
   wm.setAPCallback([](WiFiManager *) { WiFi.setTxPower(TX_POWER); });
-  if (!wm.autoConnect(hostname.c_str(), PORTAL_PASSWORD)) ESP.restart();
+  if (!wm.autoConnect(hostname.c_str(), PORTAL_PASSWORD)) setupMode();
   WiFi.setTxPower(TX_POWER);               // in case connecting reset it
   WiFi.setSleep(false);                    // more reliable discovery
 

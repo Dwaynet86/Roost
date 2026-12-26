@@ -4,6 +4,7 @@ __pycache__/
 # holds node keys
 roost_nodes.json
 roost_settings.json
+roost_wifi.json
 fake_*.json
 # Wi-Fi credentials
 secrets.h

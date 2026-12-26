@@ -54,6 +54,23 @@ matches the public key built into its firmware. It restarts and reports the new 
 - The node saves the key to flash before acknowledging `adopt`.
 - Physical reset (hold BOOT while running) erases key, config and Wi-Fi.
 
+## Bluetooth Wi-Fi setup
+A node with no usable Wi-Fi advertises as `roost-<id>` with service
+`6f9a0001-7b1e-4c1a-9d3e-526f6f737400`. Characteristics share that UUID, ending `...0002` to `...0004` in
+the first group:
+
+| UUID | Name | Use |
+|---|---|---|
+| `6f9a0002` | key | hub writes its P-256 public key, then reads the node's |
+| `6f9a0003` | wifi | hub writes IV (12) + ciphertext + tag (16) |
+| `6f9a0004` | status | `idle`, `working`, `ready`, `ok` or `error: ...` |
+
+`K = SHA256(shared_x || "roost-v2" || id)`, key = `HMAC(K, "ble-wifi")`. The payload is
+`{"ssid":..., "password":...}` under AES-256-GCM with the node ID as additional data.
+
+Neither side is authenticated: a fake device posing as a new node could receive the password
+if you click **Set up** on it.
+
 ## Limits
 - Messages are authenticated, **not encrypted**: readings and names are visible on the network.
 - Adoption is not authenticated: an attacker actively impersonating a device at that moment

@@ -42,6 +42,9 @@ To publish a signed release, push a version tag:
 This erases adoption and Wi-Fi. After this, update from the hub with the **↑** button.
 
 ## First boot
+**From the hub (Bluetooth):** power the board near the hub. It appears as **wifi setup**; click
+**Set up** and enter your network. **Or use your phone:**
+
 1. On your phone, join the Wi-Fi network `roost-XXXXXX` (password `roost-setup`).
 2. In the setup page (or http://192.168.4.1), pick your 2.4 GHz network and enter its password.
 3. The node joins and shows up in the hub as **new**.

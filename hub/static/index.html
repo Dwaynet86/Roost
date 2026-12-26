@@ -19,6 +19,8 @@
   .settings { max-width:420px; }
   .settings label, dialog label.row { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px; }
   dialog select { font:inherit; }
+  dialog label.check { display:flex; gap:8px; align-items:center; }
+  dialog label.check input { display:inline; width:auto; margin:0; }
   dialog label.row input { width:110px; margin:0; }
   dialog h4 { margin:4px 0 8px; }
   main { flex:1; min-width:0; padding:20px; }
@@ -49,7 +51,7 @@
   .pill { display:inline-block; border-radius:99px; padding:2px 10px; font-size:12px; font-weight:600; color:#fff; background:var(--muted); }
   .pill.online { background:var(--ok); }
   .pill.offline, .pill.rejected, .pill.reset, .pill.needs { background:var(--bad); }
-  .pill.new, .pill.adopting { background:var(--warn); }
+  .pill.new, .pill.adopting, .pill.wifi { background:var(--warn); }
   .signal { display:inline-flex; align-items:flex-end; gap:2px; margin-right:6px; }
   .signal i { width:4px; background:var(--line); }
   .signal i.lit { background:var(--ok); }
@@ -81,6 +83,10 @@
       <label>Pressure <select id="uPressure"><option value="hPa">hPa</option><option value="inHg">inHg</option></select></label>
       <label>Acceleration <select id="uAccel"><option value="m/s2">m/s²</option><option value="g">g</option></select></label>
       <button class="btn primary">Save</button> <span id="saved" role="status"></span>
+      <h3>Bluetooth setup</h3>
+      <p id="btState"></p>
+      <p id="wifiSaved"></p>
+      <button type="button" class="btn danger" id="forgetWifi">Forget saved Wi-Fi</button>
     </form>
   </main>
   <main id="nodesView">
@@ -112,6 +118,20 @@
     </div>
   </main>
 </div>
+
+<dialog id="wifiDlg">
+  <form id="wifiForm">
+    <h3 id="wifiTitle"></h3>
+    <label>Wi-Fi network (2.4 GHz) <input id="ssid" maxlength="32" required autocomplete="off"></label>
+    <label>Password <input id="pass" type="password" maxlength="64" autocomplete="off"></label>
+    <label class="check"><input id="remember" type="checkbox"> Remember on the hub</label>
+    <p id="wifiMsg" role="status"></p>
+    <div class="actions">
+      <button type="button" class="btn" id="wifiCancel">Close</button>
+      <button class="btn primary" id="wifiSend">Send</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="dlg">
   <form id="form">
@@ -170,9 +190,10 @@ async function call(url, options) {
   if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'Invalid settings');
   return body;
 }
+const needsWifi = n => n.status === 'wifi setup';
 const needsAdopt = n => !n.adopted || n.status === 'reset';
 const attention = n => ['offline', 'rejected', 'reset', 'needs USB update'].includes(n.status) || !!n.update_error;
-const matches = { all: () => true, online: n => n.status === 'online', attention, new: n => n.status === 'new' };
+const matches = { all: () => true, online: n => n.status === 'online', attention, new: n => n.status === 'new' || (needsWifi(n) && !n.adopted) };
 
 function duration(s) {
   if (s == null) return '—';
@@ -195,7 +216,10 @@ function signal(rssi) {
 
 function makeRow(id) {
   const tr = el('tr'), cells = Array.from({ length: 11 }, () => el('td'));
-  const button = el('button', { className: 'btn', onclick: () => openDialog(id) });
+  const button = el('button', { className: 'btn', onclick: () => {
+    const n = nodes.find(x => x.id === id);
+    if (n) needsWifi(n) ? openWifi(id) : openDialog(id);
+  } });
   cells[10].append(button);
   tr.append(...cells);
   return { tr, cells, button };
@@ -227,9 +251,9 @@ function fillRow(row, n) {
   c[7].replaceChildren(...signal(n.rssi));
   c[8].textContent = duration(n.uptime_s);
   c[9].replaceChildren(el('span', { className: 'pill ' + n.status, textContent: n.status }));
-  row.button.textContent = needsAdopt(n) ? 'Adopt' : 'Edit';
-  row.button.className = 'btn' + (needsAdopt(n) ? ' primary' : '');
-  row.button.hidden = !n.adopted && n.status !== 'new';
+  row.button.textContent = needsWifi(n) ? 'Set up' : needsAdopt(n) ? 'Adopt' : 'Edit';
+  row.button.className = 'btn' + (needsWifi(n) || needsAdopt(n) ? ' primary' : '');
+  row.button.hidden = !n.adopted && !['new', 'wifi setup'].includes(n.status);
   row.tr.className = (attention(n) ? 'attention ' : '') + (n.status !== 'online' ? 'stale' : '');
 }
 
@@ -303,6 +327,51 @@ function openDialog(id) {
   $('error').textContent = '';
   $('dlg').showModal();
 }
+let savedSsid = null, wifiNode = null;
+async function loadSetup() {
+  const info = await call('/api/setup');
+  savedSsid = info.saved_ssid;
+  $('btState').textContent = info.error || 'Bluetooth is scanning for new nodes.';
+  $('wifiSaved').textContent = savedSsid ? `Remembered network: ${savedSsid}` : 'No Wi-Fi network remembered.';
+  $('forgetWifi').hidden = !savedSsid;
+}
+function passwordHint() {
+  $('pass').placeholder = savedSsid && $('ssid').value === savedSsid ? 'saved: leave blank to use it' : '';
+}
+async function openWifi(id) {
+  wifiNode = id;
+  try { await loadSetup(); } catch (err) { savedSsid = null; }
+  $('wifiTitle').textContent = 'Set up ' + id;
+  $('ssid').value = savedSsid || '';
+  $('pass').value = '';
+  $('remember').checked = !!savedSsid;
+  $('wifiMsg').textContent = '';
+  passwordHint();
+  $('wifiDlg').showModal();
+}
+$('ssid').oninput = passwordHint;
+$('wifiCancel').onclick = () => $('wifiDlg').close();
+$('wifiForm').onsubmit = async e => {
+  e.preventDefault();
+  const useSaved = !$('pass').value && savedSsid === $('ssid').value;
+  $('wifiSend').disabled = true;
+  $('wifiMsg').textContent = 'Sending over Bluetooth…';
+  try {
+    await call('/api/setup/' + wifiNode, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ssid: $('ssid').value, password: useSaved ? null : $('pass').value,
+                             remember: $('remember').checked }),
+    });
+    $('pass').value = '';
+    $('wifiMsg').textContent = 'Sent. The node is restarting and should appear within a minute. '
+      + 'If it comes back as "wifi setup", check the password.';
+  } catch (err) { $('wifiMsg').textContent = err.message; }
+  $('wifiSend').disabled = false;
+};
+$('forgetWifi').onclick = async () => {
+  try { await call('/api/setup', { method: 'DELETE' }); await loadSetup(); }
+  catch (err) { $('btState').textContent = err.message; }
+};
 // Untouched boxes keep the exact saved value, so switching units never drifts.
 function readOffsets() {
   return Object.fromEntries([...$('offsets').querySelectorAll('input')].map(i =>
@@ -320,7 +389,10 @@ $('nav').onclick = e => {
   for (const b of $('nav').children) b.classList.toggle('on', b === e.target);
   $('nodesView').hidden = view !== 'nodes';
   $('settingsView').hidden = view !== 'settings';
-  if (view === 'settings') showUnits();    // already current: refresh() keeps it so
+  if (view === 'settings') {
+    showUnits();                           // already current: refresh() keeps it so
+    loadSetup().catch(err => { $('btState').textContent = err.message; });
+  }
 };
 $('settingsForm').onsubmit = async e => {
   e.preventDefault();
