@@ -327,7 +327,20 @@ function openDialog(id) {
   $('error').textContent = '';
   $('dlg').showModal();
 }
-let savedSsid = null, wifiNode = null;
+let savedSsid = null, wifiNode = null, sentAt = 0;   // sentAt: waiting for the node to appear
+
+// Close the window once the node shows up on the network.
+function watchSetup() {
+  if (!sentAt || !$('wifiDlg').open) return;
+  const n = nodes.find(x => x.id === wifiNode), waited = Date.now() - sentAt;
+  if (n && waited > 5000 && ['new', 'online', 'reset'].includes(n.status)) {
+    sentAt = 0;
+    $('wifiDlg').close();
+  } else if (n && waited > 20000 && needsWifi(n)) {
+    sentAt = 0;
+    $('wifiMsg').textContent = 'The node is asking for Wi-Fi again. Check the network name and password.';
+  }
+}
 async function loadSetup() {
   const info = await call('/api/setup');
   savedSsid = info.saved_ssid;
@@ -340,6 +353,7 @@ function passwordHint() {
 }
 async function openWifi(id) {
   wifiNode = id;
+  sentAt = 0;
   try { await loadSetup(); } catch (err) { savedSsid = null; }
   $('wifiTitle').textContent = 'Set up ' + id;
   $('ssid').value = savedSsid || '';
@@ -355,6 +369,7 @@ $('wifiForm').onsubmit = async e => {
   e.preventDefault();
   const useSaved = !$('pass').value && savedSsid === $('ssid').value;
   $('wifiSend').disabled = true;
+  sentAt = 0;
   $('wifiMsg').textContent = 'Sending over Bluetooth…';
   try {
     await call('/api/setup/' + wifiNode, {
@@ -363,8 +378,8 @@ $('wifiForm').onsubmit = async e => {
                              remember: $('remember').checked }),
     });
     $('pass').value = '';
-    $('wifiMsg').textContent = 'Sent. The node is restarting and should appear within a minute. '
-      + 'If it comes back as "wifi setup", check the password.';
+    sentAt = Date.now();
+    $('wifiMsg').textContent = 'Sent. Waiting for the node to join…';
   } catch (err) { $('wifiMsg').textContent = err.message; }
   $('wifiSend').disabled = false;
 };
@@ -449,6 +464,7 @@ async function refresh() {
     [nodes, units] = await Promise.all([call('/api/nodes'), call('/api/settings')]);
     $('conn').textContent = '● Live';
     render();
+    watchSetup();
   } catch (err) { $('conn').textContent = 'Hub unreachable'; }
   setTimeout(refresh, 2000);
 }
